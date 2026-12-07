@@ -25,6 +25,11 @@ import java.util.Set;
 public final class PhotoRepository {
     private static final long SEARCH_BUDGET_NANOS = 45_000_000_000L;
     private static final int MAX_RESPONSE_CHARACTERS = 1_500_000;
+    private static final double MIN_QUAL_SCORE = 0.6; //mapillary offers a quality score for each photo
+    private static final int MIN_FLAT_WIDTH = 1600;
+    private static final int MIN_PANORAMA_WIDTH = 4000;
+    private static final double MAX_AGE = 8; //maximum age of photos in years
+    private static final long MAX_AGE_MILLISECONDS = (long) (MAX_AGE * 365 * 24 * 60 * 60 * 1000);//converted to milliseconds
     private static final List<GeoPoint> WORLD_REGIONS = Collections.unmodifiableList(Arrays.asList(
             new GeoPoint(52.372, 4.893), new GeoPoint(48.858, 2.347), new GeoPoint(51.507, -0.128),
             new GeoPoint(40.714, -74.006), new GeoPoint(37.788, -122.409), new GeoPoint(43.653, -79.383),
@@ -146,9 +151,10 @@ public final class PhotoRepository {
         return centers;
     }
 
-    private List<StreetPhoto> query(String token, SearchBox box, boolean panorama,
-                                    long deadline) throws IOException {
-        String fields = "id,computed_geometry,geometry,thumb_original_url,thumb_2048_url,thumb_1024_url,creator,camera_type";
+    private List<StreetPhoto> query(String token, SearchBox box, boolean panorama, long deadline) throws IOException {
+        //mapillary returned fields---------------
+        String fields = "id,computed_geometry,geometry,thumb_original_url,thumb_2048_url,thumb_1024_url,creator,camera_type,quality_score,captured_at,width";
+        //------------------
         String query = "bbox=" + encode(box.queryValue()) + "&limit=50&fields=" + encode(fields)
                 + "&is_pano=" + panorama;
         HttpURLConnection connection = (HttpURLConnection) new URL("https://graph.mapillary.com/images?" + query).openConnection();
@@ -234,6 +240,10 @@ public final class PhotoRepository {
             return null;
         }
         boolean panorama = "spherical".equals(json.optString("camera_type")) || json.optBoolean("is_pano", false);
+        //check for quality
+        if (!meetsQuality(json, panorama)){
+            return null;
+        }
         // A 360° view spreads the image over the whole sphere, so 2048 px looks blurry. Use the
         // original (usually 5760 px); PhotoBitmapLoader scales it down to what the GPU can hold.
         String imageUrl = panorama ? originalOrThumbUrl(json) : imageUrl(json);
@@ -245,6 +255,33 @@ public final class PhotoRepository {
                 "https://www.mapillary.com/app/?pKey=" + id + "&focus=photo", "Street view",
                 panorama, false, "CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/",
                 "Mapillary imagery. Displayed with zoom and crop.");
+    }
+
+    /**
+     * checks that a flat or panorama meets quality standards. If the field isn't returned, the defualt
+     * is 0
+     */
+    private static boolean meetsQuality(JSONObject json, boolean panorama){
+        double quality = json.optDouble("quality_score", 1.0);
+        //low qual---
+        if (quality < MIN_QUAL_SCORE) {
+            return false;
+        }
+        int width = json.optInt("width", 0);
+        //small--
+        int minWidth = panorama ? MIN_PANORAMA_WIDTH : MIN_FLAT_WIDTH;
+        if (width > 0 && width < minWidth) {
+            return false;
+        }
+
+        long capturedAt = json.optLong("captured_at", 0);
+        //old--
+        if (capturedAt > 0 && System.currentTimeMillis() - capturedAt > MAX_AGE_MILLISECONDS){
+            return false;
+        }
+        //good
+        return true;
+
     }
 
     private static String imageUrl(JSONObject json) {
