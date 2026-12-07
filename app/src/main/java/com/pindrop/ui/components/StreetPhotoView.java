@@ -155,6 +155,7 @@ public final class StreetPhotoView extends FrameLayout {
         if (loadFuture != null) loadFuture.cancel(true);
         final long request = ++generation;
         final String url = photo.imageUrl;
+        final int maxSide = photo.isPanorama ? PhotoBitmapLoader.PANORAMA_MAX_SIDE : PhotoBitmapLoader.FLAT_MAX_SIDE;
         ready = false;
         loadedBitmap = null;
         clearRenderer();
@@ -165,7 +166,7 @@ public final class StreetPhotoView extends FrameLayout {
         Context application = getContext().getApplicationContext();
         loadFuture = IMAGES.submit(() -> {
             try {
-                Bitmap bitmap = PhotoBitmapLoader.load(application, url);
+                Bitmap bitmap = PhotoBitmapLoader.load(application, url, maxSide);
                 main.post(() -> {
                     if (!isCurrent(request)) return;
                     loadedBitmap = bitmap;

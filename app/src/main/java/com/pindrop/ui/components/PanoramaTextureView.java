@@ -238,7 +238,19 @@ final class PanoramaTextureView extends TextureView implements TextureView.Surfa
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
-            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0);
+            // Safety net for a GPU that can't hold a 4096 px texture: upload a smaller copy instead.
+            // The original bitmap is shared through the photo cache, so it is never recycled here.
+            int[] maxTexture = new int[1];
+            GLES20.glGetIntegerv(GLES20.GL_MAX_TEXTURE_SIZE, maxTexture, 0);
+            int limit = Math.max(2048, maxTexture[0]);
+            Bitmap upload = bitmap;
+            if (bitmap.getWidth() > limit || bitmap.getHeight() > limit) {
+                float scale = Math.min(limit / (float) bitmap.getWidth(), limit / (float) bitmap.getHeight());
+                upload = Bitmap.createScaledBitmap(bitmap, Math.round(bitmap.getWidth() * scale),
+                        Math.round(bitmap.getHeight() * scale), true);
+            }
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, upload, 0);
+            if (upload != bitmap) upload.recycle();
             require(GLES20.glGetError() == GLES20.GL_NO_ERROR);
         }
 

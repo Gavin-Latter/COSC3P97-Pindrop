@@ -17,8 +17,14 @@ final class PhotoBitmapLoader {
         @Override protected int sizeOf(String key, Bitmap bitmap) { return bitmap.getByteCount(); }
     };
 
-    static Bitmap load(Context context, String uri) throws IOException {
-        Bitmap cached = CACHE.get(uri);
+    /** GLES 2.0 only guarantees 2048, which is plenty for a flat photo filling the screen. */
+    static final int FLAT_MAX_SIDE = 2048;
+    /** 360° images need more pixels; 4096 is supported by practically every device's GPU. */
+    static final int PANORAMA_MAX_SIDE = 4096;
+
+    static Bitmap load(Context context, String uri, int maxSide) throws IOException {
+        String key = maxSide + "|" + uri;
+        Bitmap cached = CACHE.get(key);
         if (cached != null) return cached;
         byte[] bytes;
         if (uri.startsWith("file:///android_asset/")) {
@@ -45,13 +51,30 @@ final class PhotoBitmapLoader {
         BitmapFactory.decodeByteArray(bytes, 0, bytes.length, dimensions);
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inSampleSize = 1;
-        // GLES 2.0 guarantees a 2048 texture size. Also bounds memory on older phones.
-        while (dimensions.outWidth / options.inSampleSize > 2048 || dimensions.outHeight / options.inSampleSize > 2048) options.inSampleSize *= 2;
+        // inSampleSize only halves, so stop while the image is still at most 2x the target and
+        // finish with an exact resize below. This keeps detail (5760 -> 4096 instead of 2880).
+        while (dimensions.outWidth / options.inSampleSize > 2 * maxSide
+                || dimensions.outHeight / options.inSampleSize > 2 * maxSide) options.inSampleSize *= 2;
+        // Large images use 2 bytes per pixel: a 4096x2048 panorama is 16 MB instead of 32 MB.
+        if (maxSide > FLAT_MAX_SIDE) options.inPreferredConfig = Bitmap.Config.RGB_565;
         Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
         if (bitmap == null) throw new IOException("Invalid photo");
         checkCancelled();
-        CACHE.put(uri, bitmap);
+        bitmap = fitWithin(bitmap, maxSide);
+        CACHE.put(key, bitmap);
         return bitmap;
+    }
+
+    /** Scales down, keeping the aspect ratio, so neither side exceeds maxSide. */
+    static Bitmap fitWithin(Bitmap bitmap, int maxSide) {
+        int width = bitmap.getWidth();
+        int height = bitmap.getHeight();
+        if (width <= maxSide && height <= maxSide) return bitmap;
+        float scale = Math.min(maxSide / (float) width, maxSide / (float) height);
+        Bitmap scaled = Bitmap.createScaledBitmap(bitmap,
+                Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)), true);
+        if (scaled != bitmap) bitmap.recycle();
+        return scaled;
     }
 
     private static byte[] read(InputStream input) throws IOException {

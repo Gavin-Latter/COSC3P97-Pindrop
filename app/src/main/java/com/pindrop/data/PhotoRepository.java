@@ -148,7 +148,7 @@ public final class PhotoRepository {
 
     private List<StreetPhoto> query(String token, SearchBox box, boolean panorama,
                                     long deadline) throws IOException {
-        String fields = "id,computed_geometry,geometry,thumb_2048_url,thumb_1024_url,creator,camera_type";
+        String fields = "id,computed_geometry,geometry,thumb_original_url,thumb_2048_url,thumb_1024_url,creator,camera_type";
         String query = "bbox=" + encode(box.queryValue()) + "&limit=50&fields=" + encode(fields)
                 + "&is_pano=" + panorama;
         HttpURLConnection connection = (HttpURLConnection) new URL("https://graph.mapillary.com/images?" + query).openConnection();
@@ -233,12 +233,14 @@ public final class PhotoRepository {
         } catch (JSONException | IllegalArgumentException invalidGeometry) {
             return null;
         }
-        String imageUrl = imageUrl(json);
+        boolean panorama = "spherical".equals(json.optString("camera_type")) || json.optBoolean("is_pano", false);
+        // A 360° view spreads the image over the whole sphere, so 2048 px looks blurry. Use the
+        // original (usually 5760 px); PhotoBitmapLoader scales it down to what the GPU can hold.
+        String imageUrl = panorama ? originalOrThumbUrl(json) : imageUrl(json);
         if (imageUrl == null) return null;
         JSONObject contributor = json.optJSONObject("creator");
         String creator = contributor == null ? "" : contributor.optString("username", "").trim();
         if (creator.isEmpty()) return null; // Do not serve an image without contributor attribution.
-        boolean panorama = "spherical".equals(json.optString("camera_type")) || json.optBoolean("is_pano", false);
         return new StreetPhoto(id, location, imageUrl, creator,
                 "https://www.mapillary.com/app/?pKey=" + id + "&focus=photo", "Street view",
                 panorama, false, "CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/",
@@ -250,6 +252,11 @@ public final class PhotoRepository {
         if (large.startsWith("https://")) return large;
         String small = json.optString("thumb_1024_url", "");
         return small.startsWith("https://") ? small : null;
+    }
+
+    private static String originalOrThumbUrl(JSONObject json) {
+        String original = json.optString("thumb_original_url", "");
+        return original.startsWith("https://") ? original : imageUrl(json);
     }
 
     private static int timeoutMillis(long deadline, int maximum) throws SocketTimeoutException {
