@@ -7,7 +7,9 @@ def localFile = rootProject.file('local.properties')
 if (localFile.exists()) {
     localFile.withInputStream { localConfiguration.load(it) }
 }
-def debugToken = localConfiguration.getProperty('mapillary.clientToken', '')
+// The app's own Mapillary client token, built into every APK so players never need one.
+// Read from the gitignored local.properties, or the MAPILLARY_CLIENT_TOKEN environment variable.
+def appToken = localConfiguration.getProperty('mapillary.clientToken', System.getenv('MAPILLARY_CLIENT_TOKEN') ?: '')
         .replace('\\', '\\\\').replace('"', '\\"').replace('\n', '').replace('\r', '')
 
 android {
@@ -21,13 +23,10 @@ android {
         versionCode = 1
         versionName = '1.0'
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
+        buildConfigField 'String', 'MAPILLARY_CLIENT_TOKEN', '"' + appToken + '"'
     }
     buildTypes {
-        debug {
-            buildConfigField 'String', 'MAPILLARY_CLIENT_TOKEN', '"' + debugToken + '"'
-        }
         release {
-            buildConfigField 'String', 'MAPILLARY_CLIENT_TOKEN', '""'
             optimization {
                 enable = true
                 packageScope = ['androidx.**', 'kotlin.**', 'kotlinx.**'] as Set

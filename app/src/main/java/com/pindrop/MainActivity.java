@@ -10,20 +10,16 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
-import android.text.InputType;
-import android.text.method.PasswordTransformationMethod;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
-import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
-import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.activity.ComponentActivity;
@@ -64,7 +60,6 @@ public final class MainActivity extends ComponentActivity {
     private Bundle restoredMapCamera;
     private Bundle settingsDraft;
     private GameSettings draftSettings;
-    private EditText tokenInput;
     private boolean resumed;
 
     private final ActivityResultLauncher<String[]> locationPermission = registerForActivityResult(
@@ -180,8 +175,8 @@ public final class MainActivity extends ComponentActivity {
         stat(stats,String.valueOf(state.settings.rounds),"ROUNDS");
         stat(stats,state.settings.timeLimitSeconds == 0 ? "∞" : state.settings.timeLimitSeconds + "s","PER ROUND"); stat(stats,state.settings.panorama ? "360°" : "Photo","VIEW"); add(page,stats,20);
         LinearLayout footer = column(this); footer.setPadding(dp(this,24),dp(this,12),dp(this,24),dp(this,12)); footer.setBackgroundColor(DEEP);
-        Button play = action(!state.settings.practice && !state.hasToken ? "Set up live play  →" : "Let’s explore  →",true,R.id.start_game,
-                () -> { if (!model.getUi().settings.practice && !model.getUi().hasToken) model.openSettings(); else startGame(); });
+        Button play = action("Let’s explore  →",true,R.id.start_game,
+                this::startGame);
         add(footer,play,0); add(footer,centered(state.bestScore > 0 ? "PERSONAL BEST  " + number(state.bestScore) + " pts" : "No passport needed. Just a little curiosity.",11,MUTED,false),12);
         FrameLayout.LayoutParams footerParams = new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM); root.addView(footer,footerParams);
         footer.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> page.setPadding(dp(this,24),dp(this,18),dp(this,24),b-t+dp(this,20)));
@@ -218,18 +213,9 @@ public final class MainActivity extends ComponentActivity {
             if (index == 1 && draftSettings.practice) { Toast.makeText(this,"360° views need live photos.",Toast.LENGTH_SHORT).show(); return; }
             GameSettings d=draftSettings; draftSettings=new GameSettings(d.rounds,d.timeLimitSeconds,d.mode,index == 1,d.practice); refreshSettings();
         }),10);
-        section(page,"MAPILLARY CLIENT TOKEN","Stored on this device with Android Keystore encryption.");
-        tokenInput = new EditText(this); tokenInput.setId(R.id.mapillary_token); tokenInput.setTextColor(WHITE); tokenInput.setHintTextColor(MUTED);
-        tokenInput.setBackground(border(this,INK,MUTED)); tokenInput.setPadding(dp(this,14),dp(this,12),dp(this,14),dp(this,12));
-        tokenInput.setSingleLine(true); tokenInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        tokenInput.setTransformationMethod(PasswordTransformationMethod.getInstance()); tokenInput.setHint("Mapillary client access token");
-        tokenInput.setText(settingsDraft == null ? model.token() : settingsDraft.getString("token",model.token())); add(page,tokenInput,12);
-        Switch showToken = new Switch(this); showToken.setText("Show token"); showToken.setTextColor(MUTED); showToken.setOnCheckedChangeListener((v,checked) -> tokenInput.setTransformationMethod(checked ? null : PasswordTransformationMethod.getInstance())); add(page,showToken,10);
-        add(page,link("Get a token from Mapillary ↗",() -> openUrl("https://www.mapillary.com/dashboard/developers")),8);
         Button save = action("Save settings",true,R.id.save_settings,() -> {
-            String token = tokenInput.getText().toString().trim();
-            if (!draftSettings.practice && token.isEmpty()) { tokenInput.setError("Add a client token or choose Practice."); return; }
-            GameSettings selected = draftSettings; model.saveSettings(selected,token);
+            if (!draftSettings.practice && !model.getUi().hasToken) { Toast.makeText(this,"Live photos aren't available in this build.",Toast.LENGTH_SHORT).show(); return; }
+            model.saveSettings(draftSettings);
             if (model.getUi().screen == Screen.HOME) { settingsDraft = null; draftSettings = null; }
         }); add(page,save,24);
     }
@@ -237,7 +223,7 @@ public final class MainActivity extends ComponentActivity {
         if (draftSettings == null) return;
         Bundle draft = new Bundle(); draft.putInt("rounds",draftSettings.rounds); draft.putInt("time",draftSettings.timeLimitSeconds);
         draft.putString("mode",draftSettings.mode.name()); draft.putBoolean("practice",draftSettings.practice); draft.putBoolean("panorama",draftSettings.panorama);
-        draft.putString("token",tokenInput == null ? model.token() : tokenInput.getText().toString()); settingsDraft = draft;
+        settingsDraft = draft;
     }
     private void refreshSettings() {
         int position = pageScroll.getScrollY(); rememberDraft(); root.removeAllViews(); settingsScreen(model.getUi());

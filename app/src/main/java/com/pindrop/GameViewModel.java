@@ -72,10 +72,8 @@ public final class GameViewModel extends AndroidViewModel {
 
     public GameState getUi() { return ui; }
     public LiveData<GameState> getState() { return state; }
-    public String token() {
-        String deviceToken = store.loadToken();
-        return deviceToken.isEmpty() ? com.pindrop.BuildConfig.MAPILLARY_CLIENT_TOKEN : deviceToken;
-    }
+    /** The app's built-in Mapillary client token; players never enter one. */
+    public String token() { return com.pindrop.BuildConfig.MAPILLARY_CLIENT_TOKEN; }
     private GameState copy() { return new GameState(ui); }
     private void publish(GameState next, boolean save) {
         ui = next;
@@ -86,9 +84,9 @@ public final class GameViewModel extends AndroidViewModel {
     public void openSettings() {
         GameState next = copy(); next.screen = Screen.SETTINGS; next.error = null; publish(next, true);
     }
-    public void saveSettings(GameSettings settings, String token) {
+    public void saveSettings(GameSettings settings) {
         try {
-            store.saveToken(token.trim()); store.saveSettings(settings);
+            store.saveSettings(settings);
             GameState next = copy(); next.settings = settings; next.hasToken = !token().isEmpty();
             next.screen = Screen.HOME; next.error = null; publish(next, true);
         } catch (Exception error) {
@@ -122,7 +120,7 @@ public final class GameViewModel extends AndroidViewModel {
         next.secondsRemaining = next.settings.timeLimitSeconds;
         ui = next;
         if (!next.settings.practice && token().isEmpty()) {
-            fail("Add a Mapillary client access token in Settings to play live, or choose Practice."); return;
+            fail("Live photos aren't available in this build. Choose Practice in Settings."); return;
         }
         if (next.settings.mode == GameMode.LOCAL) {
             if (next.settings.practice) { fail("Nearby mode uses live photos. Turn off Practice in Settings."); return; }

@@ -117,7 +117,7 @@ public class GameViewModelInstrumentedTest {
         return TestSupport.main(() -> {
             GameViewModel model = new GameViewModel(TestSupport.app(), handle);
             models.add(model);
-            model.saveSettings(new GameSettings(rounds, seconds, GameMode.WORLD, false, true), "");
+            model.saveSettings(new GameSettings(rounds, seconds, GameMode.WORLD, false, true));
             model.start();
             return model;
         });
