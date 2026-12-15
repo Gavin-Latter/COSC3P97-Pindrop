@@ -18,6 +18,7 @@ import android.widget.ProgressBar;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.os.Build;
 
 import com.pindrop.data.GameMode;
 import com.pindrop.data.GameSettings;
@@ -55,6 +56,8 @@ final class Screens {
         void onHome();
         void onRetry();
         void onOpenUrl(String url);
+
+        void onPhotoExpired(String photoId);
         String currentToken();
     }
 
@@ -424,7 +427,6 @@ final class Screens {
             if (draftSettings == null) draftSettings = state.settings;
             if (settingsDraft != null) draftSettings = SessionBundleCodec.readSettings(settingsDraft);
 
-            boolean showToken = settingsDraft != null && settingsDraft.getBoolean("show_token", false);
 
             LinearLayout page = scrollPage(context, root, 24);
             add(page, link(context, "←  Back", callbacks::onBack), 0);
@@ -469,26 +471,37 @@ final class Screens {
                 update();
             });
 
-            section(page, "MAPILLARY CLIENT TOKEN", "Stored on this device with Android Keystore encryption.");
+            /*
+             * Configures the token field so Android never persists its text in view-hierarchy saved
+             * state (setSaveEnabled(false)) or keyboard/autofill caches, and always starts masked
+             * with the Keystore-backed token instead of reading from settingsDraft.
+             *
+             * Connects to: TokenStore.loadToken() (via callbacks.currentToken()), rememberDraft(),
+             * and MainActivity.onSaveInstanceState().
+             */
             tokenInput = new EditText(context);
             tokenInput.setId(R.id.mapillary_token);
-            // Prevent credentials from entering automatic view state.
             tokenInput.setSaveEnabled(false);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                tokenInput.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+            }
             tokenInput.setTextColor(WHITE);
             tokenInput.setHintTextColor(MUTED);
             tokenInput.setBackground(border(context, INK, MUTED));
             tokenInput.setPadding(dp(context, 14), dp(context, 12), dp(context, 14), dp(context, 12));
             tokenInput.setSingleLine(true);
-            tokenInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-            tokenInput.setTransformationMethod(showToken ? null : PasswordTransformationMethod.getInstance());
+            tokenInput.setInputType(InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            tokenInput.setTransformationMethod(PasswordTransformationMethod.getInstance());
             tokenInput.setHint("Mapillary client access token");
-            tokenInput.setText(settingsDraft == null ? callbacks.currentToken() : settingsDraft.getString("token", callbacks.currentToken()));
+            tokenInput.setText(callbacks.currentToken());
             add(page, tokenInput, 12);
 
             showTokenSwitch = new Switch(context);
             showTokenSwitch.setText("Show token");
             showTokenSwitch.setTextColor(MUTED);
-            showTokenSwitch.setChecked(showToken);
+            showTokenSwitch.setChecked(false);
             showTokenSwitch.setOnCheckedChangeListener((v, checked) ->
                     tokenInput.setTransformationMethod(checked ? null : PasswordTransformationMethod.getInstance()));
             add(page, showTokenSwitch, 10);
@@ -605,12 +618,18 @@ final class Screens {
             return subtitle;
         }
 
+        /*
+         * Saves only non-sensitive GameSettings pill selections into the Activity draft Bundle.
+         * Deliberately excludes the Mapillary token and Show-token state so plaintext credentials
+         * are never written to Android's unencrypted saved-instance-state Bundle.
+         *
+         * Connects to: SessionBundleCodec.writeSettings(), saveDraft(), and
+         * MainActivity.onSaveInstanceState().
+         */
         private void rememberDraft() {
             if (draftSettings == null) return;
             Bundle draft = new Bundle();
             SessionBundleCodec.writeSettings(draft, draftSettings);
-            draft.putString("token", tokenInput == null ? callbacks.currentToken() : tokenInput.getText().toString());
-            draft.putBoolean("show_token", showTokenSwitch != null && showTokenSwitch.isChecked());
             settingsDraft = draft;
         }
 
@@ -719,6 +738,7 @@ final class Screens {
             photoView.setListener(new StreetPhotoView.Listener() {
                 @Override public void onReady(String photoId) { callbacks.onPhotoReady(photoId); }
                 @Override public void onError(String photoId, String error) { callbacks.onPhotoError(photoId, error); }
+                @Override public void onExpired(String photoId) { callbacks.onPhotoExpired(photoId); }
             });
 
             mapView = new GuessMap(context);

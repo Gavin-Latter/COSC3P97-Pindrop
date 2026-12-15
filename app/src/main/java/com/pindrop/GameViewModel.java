@@ -368,6 +368,43 @@ public final class GameViewModel extends AndroidViewModel {
         publish(next, true);
     }
 
+    /*
+     * Re-fetches a fresh Mapillary thumbnail URL on the worker pool when StreetPhotoView hits
+     * an expired CDN link (HTTP 403/410) after backgrounding, keeping the current round,
+     * timer, and pin intact.
+     *
+     * Connects to: PhotoRepository.refreshImageUrl(), StreetPhoto.withImageUrl(),
+     * photoError(), Screens.Play, and StreetPhotoView.Listener.onExpired().
+     */
+    public void refreshPhotoUrl(String photoId) {
+        if (ui.screen != Screen.PLAYING || ui.photo == null || ui.photo.isPractice
+                || !ui.photo.id.equals(photoId)) return;
+        final int request = generation;
+        final String accessToken = token();
+        executor.submit(() -> {
+            try {
+                String freshUrl = repository.refreshImageUrl(accessToken, photoId);
+                main.post(() -> {
+                    if (request != generation || ui.screen != Screen.PLAYING
+                            || ui.photo == null || !ui.photo.id.equals(photoId)) return;
+                    GameState next = copy();
+                    next.photo = ui.photo.withImageUrl(freshUrl);
+                    next.imageError = null;
+                    publish(next, true);
+                });
+            } catch (Exception error) {
+                if (!Thread.currentThread().isInterrupted()) {
+                    main.post(() -> {
+                        if (request == generation) {
+                            photoError(photoId, message(error,
+                                    "The street photo link expired. Check your connection and try again."));
+                        }
+                    });
+                }
+            }
+        });
+    }
+
     private int remainingSeconds() {
         return (int) Math.ceil(Math.max(0, deadline - SystemClock.elapsedRealtime()) / 1000.0);
     }
