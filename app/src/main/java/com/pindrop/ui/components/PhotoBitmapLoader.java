@@ -26,7 +26,9 @@ final class PhotoBitmapLoader {
         String key = maxSide + "|" + uri;
         Bitmap cached = CACHE.get(key);
         if (cached != null) return cached;
+
         byte[] bytes;
+
         if (uri.startsWith("file:///android_asset/")) {
             try (InputStream input = context.getAssets().open(uri.substring("file:///android_asset/".length()))) {
                 bytes = read(input);
@@ -41,16 +43,22 @@ final class PhotoBitmapLoader {
                 connection.setConnectTimeout(15000);
                 connection.setReadTimeout(20000);
                 connection.setRequestProperty("User-Agent", "Pindrop/1.0 (Android)");
-                if (connection.getResponseCode() / 100 != 2) throw new IOException("Photo request failed");
+
+                int status = connection.getResponseCode();
+                if (status / 100 != 2) throw new HttpStatusException(status);
+
                 try (InputStream input = connection.getInputStream()) { bytes = read(input); }
             } finally { connection.disconnect(); }
         } else throw new IOException("Unsupported photo URL");
+
         checkCancelled();
+
         BitmapFactory.Options dimensions = new BitmapFactory.Options();
         dimensions.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(bytes, 0, bytes.length, dimensions);
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inSampleSize = 1;
+
         // inSampleSize only halves, so stop while the image is still at most 2x the target and
         // finish with an exact resize below. This keeps detail (5760 -> 4096 instead of 2880).
         while (dimensions.outWidth / options.inSampleSize > 2 * maxSide
@@ -58,6 +66,7 @@ final class PhotoBitmapLoader {
         // Large images use 2 bytes per pixel: a 4096x2048 panorama is 16 MB instead of 32 MB.
         if (maxSide > FLAT_MAX_SIDE) options.inPreferredConfig = Bitmap.Config.RGB_565;
         Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+
         if (bitmap == null) throw new IOException("Invalid photo");
         checkCancelled();
         bitmap = fitWithin(bitmap, maxSide);
@@ -94,4 +103,19 @@ final class PhotoBitmapLoader {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("Photo cancelled");
     }
     private PhotoBitmapLoader() { }
+
+    /*
+     * Carries the HTTP status code back to StreetPhotoView so expired CDN links (403/410) can
+     * trigger a URL refresh instead of showing a generic offline error.
+     *
+     * Connects to: PhotoBitmapLoader.load() and StreetPhotoView.beginLoad().
+     */
+    static final class HttpStatusException extends IOException {
+        final int statusCode;
+
+        HttpStatusException(int statusCode) {
+            super("Photo request failed (HTTP " + statusCode + ")");
+            this.statusCode = statusCode;
+        }
+    }
 }

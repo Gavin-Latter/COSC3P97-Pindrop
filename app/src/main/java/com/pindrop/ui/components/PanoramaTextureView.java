@@ -9,19 +9,22 @@ import android.opengl.EGLContext;
 import android.opengl.EGLDisplay;
 import android.opengl.EGLSurface;
 import android.opengl.GLES20;
-import android.opengl.GLUtils;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.view.MotionEvent;
-import android.view.ScaleGestureDetector;
 import android.view.TextureView;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import java.nio.FloatBuffer;
+import android.view.View;
+
+import com.pindrop.data.GeoMath;
+
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** A genuine equirectangular camera projected locally, compatible with clipped Android 6 views. */
-final class PanoramaTextureView extends TextureView implements TextureView.SurfaceTextureListener {
+final class PanoramaTextureView extends TextureView implements TextureView.SurfaceTextureListener, PhotoRenderer {
+    private static final float MIN_FOV = 35f;
+    private static final float MAX_FOV = 100f;
+    private static final float MAX_PITCH = 85f;
+
     private final Runnable ready;
     private final Runnable failed;
     private final AtomicBoolean failedOnce = new AtomicBoolean(false);
@@ -29,40 +32,82 @@ final class PanoramaTextureView extends TextureView implements TextureView.Surfa
     private final HandlerThread renderThread = new HandlerThread("PindropPanorama");
     private final Handler worker;
     private final SphereRenderer renderer;
-    private final ScaleGestureDetector scaleGesture;
+    private final PhotoGestureController gestures;
     private volatile boolean released;
     private volatile boolean resumed;
     private volatile SurfaceTexture currentTexture;
     private volatile int surfaceWidth = 1;
     private volatile int surfaceHeight = 1;
-    private float lastX;
-    private float lastY;
+
     // EGL state belongs only to the render thread.
     private EGLDisplay display = EGL14.EGL_NO_DISPLAY;
     private EGLContext glContext = EGL14.EGL_NO_CONTEXT;
     private EGLSurface glSurface = EGL14.EGL_NO_SURFACE;
     private boolean firstFramePresented;
 
-    PanoramaTextureView(Context context, Bitmap bitmap, Runnable ready, Runnable failed) {
+    /*
+     * Uses a dedicated HandlerThread with TextureView (instead of GLSurfaceView) so the 360°
+     * view respects rounded-corner outline clipping on older Android versions. Delegates
+     * touch tracking to PhotoGestureController, scaling drag by current FOV and clamping
+     * pitch to ±85° to avoid flipping at the zenith/nadir.
+     *
+     * Connects to: SphereRenderer, PhotoGestureController, GeoMath.clamp(), requestRender(),
+     * and StreetPhotoView.showPanorama().
+     */
+    PanoramaTextureView(Context context, Bitmap bitmap, float[] computedRotation,
+                        Runnable ready, Runnable failed) {
         super(context);
         this.ready = ready;
         this.failed = failed;
-        renderer = new SphereRenderer(bitmap);
+        renderer = new SphereRenderer(bitmap, computedRotation);
+
         renderThread.start();
         worker = new Handler(renderThread.getLooper());
         setSurfaceTextureListener(this);
         setOpaque(true);
         setClickable(true);
         setContentDescription("360-degree street photo. Drag in any direction to look around and pinch to zoom.");
-        scaleGesture = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
-            @Override public boolean onScale(ScaleGestureDetector detector) {
-                renderer.fov = clamp(renderer.fov / detector.getScaleFactor(), 35, 100);
+        gestures = new PhotoGestureController(context, this, new PhotoGestureController.Listener() {
+            @Override public void onDrag(float dx, float dy) {
+                renderer.yaw -= dx * renderer.fov / Math.max(1, getWidth());
+                renderer.pitch = GeoMath.clamp(
+                        renderer.pitch + dy * renderer.fov / Math.max(1, getWidth()),
+                        -MAX_PITCH, MAX_PITCH);
                 requestRender();
-                return true;
+            }
+
+            @Override public void onScale(float scaleFactor, float focusX, float focusY) {
+                renderer.fov = GeoMath.clamp(renderer.fov / scaleFactor, MIN_FOV, MAX_FOV);
+                requestRender();
             }
         });
     }
 
+    @Override public View asView() { return this; }
+
+    /*
+     * Mirrors ZoomablePhotoView.zoomBy() via PhotoRenderer so '+' / '−' buttons control 360°
+     * camera zoom (dividing FOV because a smaller FOV zooms in).
+     *
+     * Connects to: PhotoRenderer, GeoMath.clamp(), requestRender(), and StreetPhotoView.
+     */
+    @Override public void zoomBy(float factor) {
+        renderer.fov = GeoMath.clamp(renderer.fov / factor, MIN_FOV, MAX_FOV);
+        requestRender();
+    }
+
+    @Override public void resetZoom() {
+        renderer.fov = SphereRenderer.DEFAULT_FOV;
+        requestRender();
+    }
+
+    /*
+     * Initializes EGL14 and OpenGL ES 2.0 on the dedicated render thread once the SurfaceTexture
+     * is ready. Fails immediately on software-rendered surfaces so StreetPhotoView can offer the
+     * flat-photo fallback instead of hanging.
+     *
+     * Connects to: destroyEgl(), SphereRenderer.initialize(), drawFrame(), and reportFailure().
+     */
     @Override public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
         currentTexture = surface;
         surfaceWidth = width;
@@ -104,11 +149,18 @@ final class PanoramaTextureView extends TextureView implements TextureView.Surfa
         surfaceHeight = height;
         requestRender();
     }
+
     @Override public void onSurfaceTextureUpdated(SurfaceTexture surface) { }
 
+    /*
+     * Returns false so Android does not destroy the SurfaceTexture while the render thread may
+     * still be drawing to it; instead, the render thread tears down EGL first and releases the
+     * surface safely afterward.
+     *
+     * Connects to: destroyEgl() and release().
+     */
     @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
         if (currentTexture == surface) currentTexture = null;
-        // Delay releasing the actual surface until all queued GPU work has stopped targeting it.
         if (!worker.post(() -> {
             destroyEgl();
             surface.release();
@@ -117,20 +169,40 @@ final class PanoramaTextureView extends TextureView implements TextureView.Surfa
         return false;
     }
 
-    void onResume() { if (!released) { resumed = true; requestRender(); } }
-    void onPause() { resumed = false; }
-    void release() {
+    @Override public void onResume() { if (!released) { resumed = true; requestRender(); } }
+    @Override public void onPause() { resumed = false; }
+
+    /*
+     * Tears down EGL on the render thread and quits the looper once no SurfaceTexture remains.
+     *
+     * Connects to: destroyEgl(), StreetPhotoView.clearRenderer(), StreetPhotoView.release(),
+     * and StreetPhotoView's watchdog timeout.
+     */
+    @Override public void release() {
         if (released) return;
         released = true;
         resumed = false;
         worker.post(() -> { destroyEgl(); if (currentTexture == null) renderThread.quitSafely(); });
     }
 
+    /*
+     * Coalesces rapid touch-drag events using an AtomicBoolean flag so the render thread draws
+     * on demand without piling up a backlog of stale frames.
+     *
+     * Connects to: drawFrame(), gestures, zoomBy(), resetZoom(), and onResume().
+     */
     private void requestRender() {
         if (released || failedOnce.get() || !queued.compareAndSet(false, true)) return;
         if (!worker.post(() -> { queued.set(false); drawFrame(); })) queued.set(false);
     }
 
+    /*
+     * Renders one frame and notifies StreetPhotoView after the very first successful buffer swap
+     * so the round timer starts only when the 360° view is actually visible.
+     *
+     * Connects to: SphereRenderer.draw(), reportFailure(), StreetPhotoView.emitReady(), and
+     * GameViewModel.photoReady().
+     */
     private void drawFrame() {
         if (released || !resumed || failedOnce.get() || currentTexture == null || glSurface == EGL14.EGL_NO_SURFACE) return;
         try {
@@ -161,129 +233,15 @@ final class PanoramaTextureView extends TextureView implements TextureView.Surfa
     }
 
     @Override public boolean onTouchEvent(MotionEvent event) {
-        scaleGesture.onTouchEvent(event);
-        switch (event.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                lastX = event.getX(); lastY = event.getY();
-                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
-                break;
-            case MotionEvent.ACTION_MOVE:
-                if (!scaleGesture.isInProgress() && event.getPointerCount() == 1) {
-                    renderer.yaw -= (event.getX() - lastX) * renderer.fov / Math.max(1, getWidth());
-                    renderer.pitch = clamp(renderer.pitch + (event.getY() - lastY) * renderer.fov / Math.max(1, getWidth()), -85, 85);
-                    requestRender();
-                }
-                lastX = event.getX(); lastY = event.getY();
-                break;
-            case MotionEvent.ACTION_POINTER_UP:
-                int remaining = event.getActionIndex() == 0 ? 1 : 0;
-                lastX = event.getX(remaining); lastY = event.getY(remaining);
-                break;
-            case MotionEvent.ACTION_UP:
-                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
-                performClick();
-                break;
-            case MotionEvent.ACTION_CANCEL:
-                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
-                break;
-            default: break;
-        }
+        return gestures.onTouchEvent(event);
+    }
+
+    @Override public boolean performClick() {
+        super.performClick();
         return true;
     }
-    @Override public boolean performClick() { super.performClick(); return true; }
-    private static float clamp(float value, float min, float max) { return Math.max(min, Math.min(max, value)); }
-    private static void require(boolean condition) { if (!condition) throw new IllegalStateException("Panorama rendering unavailable"); }
 
-    private static final class SphereRenderer {
-        private static final String VERTEX = "attribute vec2 aPosition; varying vec2 vPosition; void main(){vPosition=aPosition;gl_Position=vec4(aPosition,0.0,1.0);}";
-        private static final String FRAGMENT =
-                "precision mediump float; varying vec2 vPosition; uniform sampler2D uTexture; uniform vec4 uCamera;" +
-                "void main(){" +
-                "vec3 r=normalize(vec3(vPosition.x*uCamera.x*uCamera.y,vPosition.y*uCamera.y,-1.0));" +
-                "float cp=cos(uCamera.w);float sp=sin(uCamera.w);r=vec3(r.x,cp*r.y-sp*r.z,sp*r.y+cp*r.z);" +
-                "float cy=cos(uCamera.z);float sy=sin(uCamera.z);r=vec3(cy*r.x-sy*r.z,r.y,sy*r.x+cy*r.z);" +
-                "vec2 uv=vec2(fract(atan(r.x,-r.z)/6.2831853+0.5),acos(clamp(r.y,-1.0,1.0))/3.1415927);" +
-                "gl_FragColor=texture2D(uTexture,uv);}";
-        private final Bitmap bitmap;
-        private final FloatBuffer vertices = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
-        volatile float yaw;
-        volatile float pitch;
-        volatile float fov = 75;
-        private int program;
-        private int texture;
-
-        SphereRenderer(Bitmap bitmap) {
-            this.bitmap = bitmap;
-            vertices.put(new float[]{-1, -1, 1, -1, -1, 1, 1, 1});
-            vertices.position(0);
-        }
-
-        void initialize() {
-            int vertex = shader(GLES20.GL_VERTEX_SHADER, VERTEX);
-            int fragment = shader(GLES20.GL_FRAGMENT_SHADER, FRAGMENT);
-            program = GLES20.glCreateProgram();
-            GLES20.glAttachShader(program, vertex);
-            GLES20.glAttachShader(program, fragment);
-            GLES20.glLinkProgram(program);
-            int[] linked = new int[1];
-            GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linked, 0);
-            require(linked[0] != 0);
-            GLES20.glDeleteShader(vertex);
-            GLES20.glDeleteShader(fragment);
-            int[] textures = new int[1];
-            GLES20.glGenTextures(1, textures, 0);
-            texture = textures[0];
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture);
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
-            // Safety net for a GPU that can't hold a 4096 px texture: upload a smaller copy instead.
-            // The original bitmap is shared through the photo cache, so it is never recycled here.
-            int[] maxTexture = new int[1];
-            GLES20.glGetIntegerv(GLES20.GL_MAX_TEXTURE_SIZE, maxTexture, 0);
-            int limit = Math.max(2048, maxTexture[0]);
-            Bitmap upload = bitmap;
-            if (bitmap.getWidth() > limit || bitmap.getHeight() > limit) {
-                float scale = Math.min(limit / (float) bitmap.getWidth(), limit / (float) bitmap.getHeight());
-                upload = Bitmap.createScaledBitmap(bitmap, Math.round(bitmap.getWidth() * scale),
-                        Math.round(bitmap.getHeight() * scale), true);
-            }
-            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, upload, 0);
-            if (upload != bitmap) upload.recycle();
-            require(GLES20.glGetError() == GLES20.GL_NO_ERROR);
-        }
-
-        void draw(int width, int height) {
-            GLES20.glViewport(0, 0, width, height);
-            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-            require(program != 0);
-            GLES20.glUseProgram(program);
-            int position = GLES20.glGetAttribLocation(program, "aPosition");
-            GLES20.glEnableVertexAttribArray(position);
-            GLES20.glVertexAttribPointer(position, 2, GLES20.GL_FLOAT, false, 0, vertices);
-            GLES20.glUniform4f(GLES20.glGetUniformLocation(program, "uCamera"), width / (float) Math.max(1, height),
-                    (float) Math.tan(Math.toRadians(fov) / 2), (float) Math.toRadians(yaw), (float) Math.toRadians(pitch));
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture);
-            GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uTexture"), 0);
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
-            GLES20.glDisableVertexAttribArray(position);
-        }
-
-        void release() {
-            if (program != 0) GLES20.glDeleteProgram(program);
-            if (texture != 0) GLES20.glDeleteTextures(1, new int[]{texture}, 0);
-            program = texture = 0;
-        }
-        private static int shader(int type, String source) {
-            int result = GLES20.glCreateShader(type);
-            GLES20.glShaderSource(result, source);
-            GLES20.glCompileShader(result);
-            int[] compiled = new int[1];
-            GLES20.glGetShaderiv(result, GLES20.GL_COMPILE_STATUS, compiled, 0);
-            require(compiled[0] != 0);
-            return result;
-        }
+    static void require(boolean condition) {
+        if (!condition) throw new IllegalStateException("Panorama rendering unavailable");
     }
 }
