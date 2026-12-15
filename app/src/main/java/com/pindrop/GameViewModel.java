@@ -533,6 +533,7 @@ public final class GameViewModel extends AndroidViewModel {
         out.putString("license", photo.licenseName);
         out.putString("licenseUrl", photo.licenseUrl);
         out.putString("note", photo.attributionNote);
+        if (photo.computedRotation != null) out.putFloatArray("rotation", photo.computedRotation);
         return out;
     }
 
@@ -541,7 +542,7 @@ public final class GameViewModel extends AndroidViewModel {
                 b.getString("id", ""), readPoint(b.getBundle("point")), b.getString("url", ""),
                 b.getString("creator", ""), b.getString("source", ""), b.getString("title", ""),
                 b.getBoolean("pano"), b.getBoolean("practice"), b.getString("license", ""),
-                b.getString("licenseUrl", ""), b.getString("note", ""));
+                b.getString("licenseUrl", ""), b.getString("note", ""), b.getFloatArray("rotation"));
     }
 
     private static String message(Exception error, String fallback) {

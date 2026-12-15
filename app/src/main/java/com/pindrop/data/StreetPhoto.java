@@ -15,6 +15,8 @@ public final class StreetPhoto {
     public final String licenseName;
     public final String licenseUrl;
     public final String attributionNote;
+    /** OpenSfM axis-angle rotation [rx, ry, rz] for horizon leveling, or null if unavailable. */
+    public final float[] computedRotation;
 
     public StreetPhoto(String id, GeoPoint location, String imageUrl, String creator, String sourceUrl) {
         this(id, location, imageUrl, creator, sourceUrl, "Street view", false, false);
@@ -28,12 +30,27 @@ public final class StreetPhoto {
     public StreetPhoto(String id, GeoPoint location, String imageUrl, String creator,
                        String sourceUrl, String title, boolean isPanorama, boolean isPractice) {
         this(id, location, imageUrl, creator, sourceUrl, title, isPanorama, isPractice,
-                "CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/", "");
+                "CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/", "", null);
     }
 
     public StreetPhoto(String id, GeoPoint location, String imageUrl, String creator,
                        String sourceUrl, String title, boolean isPanorama, boolean isPractice,
                        String licenseName, String licenseUrl, String attributionNote) {
+        this(id, location, imageUrl, creator, sourceUrl, title, isPanorama, isPractice,
+                licenseName, licenseUrl, attributionNote, null);
+    }
+
+    /*
+     * Defensively clones computedRotation (and rejects arrays that aren't length 3) so
+     * StreetPhoto remains immutable and PanoramaTextureView can safely read it on the GL thread.
+     *
+     * Connects to: PhotoRepository.parsePhoto(), GameViewModel.readPhoto(), and
+     * StreetPhotoView.showPanorama().
+     */
+    public StreetPhoto(String id, GeoPoint location, String imageUrl, String creator,
+                       String sourceUrl, String title, boolean isPanorama, boolean isPractice,
+                       String licenseName, String licenseUrl, String attributionNote,
+                       float[] computedRotation) {
         this.id = Objects.requireNonNull(id, "id");
         this.location = Objects.requireNonNull(location, "location");
         this.imageUrl = Objects.requireNonNull(imageUrl, "imageUrl");
@@ -45,5 +62,7 @@ public final class StreetPhoto {
         this.licenseName = Objects.requireNonNull(licenseName, "licenseName");
         this.licenseUrl = Objects.requireNonNull(licenseUrl, "licenseUrl");
         this.attributionNote = Objects.requireNonNull(attributionNote, "attributionNote");
+        this.computedRotation = computedRotation != null && computedRotation.length == 3
+                ? computedRotation.clone() : null;
     }
 }

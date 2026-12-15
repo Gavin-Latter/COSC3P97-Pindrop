@@ -232,9 +232,11 @@ public final class StreetPhotoView extends FrameLayout {
      */
     private void showPanorama(long request) {
         clearRenderer();
-        panorama = new PanoramaTextureView(getContext(), loadedBitmap,
+
+        panorama = new PanoramaTextureView(getContext(), loadedBitmap, photo.computedRotation,
                 () -> emitReady(request),
                 () -> { if (isCurrent(request)) showError("360° rendering isn’t available on this device. You can view this photo flat.", true); });
+
         panorama.setAlpha(0.01f);
         content.addView(panorama, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         if (resumed) panorama.onResume();

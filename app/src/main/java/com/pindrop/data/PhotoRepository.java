@@ -148,7 +148,7 @@ public final class PhotoRepository {
 
     private List<StreetPhoto> query(String token, SearchBox box, boolean panorama,
                                     long deadline) throws IOException {
-        String fields = "id,computed_geometry,geometry,thumb_2048_url,thumb_1024_url,creator,camera_type";
+        String fields = "id,computed_geometry,geometry,thumb_2048_url,thumb_1024_url,creator,camera_type,computed_rotation";
         String query = "bbox=" + encode(box.queryValue()) + "&limit=50&fields=" + encode(fields)
                 + "&is_pano=" + panorama;
         HttpURLConnection connection = (HttpURLConnection) new URL("https://graph.mapillary.com/images?" + query).openConnection();
@@ -220,6 +220,14 @@ public final class PhotoRepository {
         }
     }
 
+    /*
+     * Validates required Mapillary fields (numeric ID, coordinates, HTTPS image URL, and
+     * CC BY-SA creator attribution) and rejects 360° panoramas that lack OpenSfM
+     * computed_rotation data so every 360° round is guaranteed to be horizon-locked.
+     *
+     * Connects to: PhotoRepository.query(), PhotoRepository.imageUrl(),
+     * PhotoRepository.parseRotation(), GeoPoint constructor, and StreetPhoto constructor.
+     */
     private static StreetPhoto parsePhoto(JSONObject json) {
         String id = json.optString("id", "");
         if (!id.matches("[0-9]+")) return null;
@@ -238,11 +246,36 @@ public final class PhotoRepository {
         JSONObject contributor = json.optJSONObject("creator");
         String creator = contributor == null ? "" : contributor.optString("username", "").trim();
         if (creator.isEmpty()) return null; // Do not serve an image without contributor attribution.
-        boolean panorama = "spherical".equals(json.optString("camera_type")) || json.optBoolean("is_pano", false);
+        boolean panorama = "spherical".equals(json.optString("camera_type"))
+                || "equirectangular".equals(json.optString("camera_type"))
+                || json.optBoolean("is_pano", false);
+        float[] rotation = parseRotation(json);
+
+        if (panorama && rotation == null) return null; // Skip 360° captures missing horizon-lock data.
+
         return new StreetPhoto(id, location, imageUrl, creator,
                 "https://www.mapillary.com/app/?pKey=" + id + "&focus=photo", "Street view",
                 panorama, false, "CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/",
-                "Mapillary imagery. Displayed with zoom and crop.");
+                "Mapillary imagery. Displayed with zoom and crop.", rotation);
+    }
+
+    /*
+     * Extracts Mapillary's 3-float OpenSfM axis-angle vector so PanoramaTextureView can
+     * horizon-level tilted 360° captures. Returns null if SfM data is missing or non-finite
+     * so the viewer gracefully falls back to the unrotated image.
+     *
+     * Connects to: PhotoRepository.parsePhoto() and StreetPhoto.computedRotation.
+     */
+    private static float[] parseRotation(JSONObject json) {
+        JSONArray array = json.optJSONArray("computed_rotation");
+        if (array == null || array.length() != 3) return null;
+        float[] rotation = new float[3];
+        for (int i = 0; i < 3; i++) {
+            double value = array.optDouble(i, Double.NaN);
+            if (!Double.isFinite(value)) return null;
+            rotation[i] = (float) value;
+        }
+        return rotation;
     }
 
     private static String imageUrl(JSONObject json) {
