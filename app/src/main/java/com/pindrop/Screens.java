@@ -382,11 +382,21 @@ final class Screens {
         private EditText tokenInput;
         private Switch showTokenSwitch;
 
-        void restoreDraft(Bundle savedDraft) { settingsDraft = savedDraft; }
+        void restoreDraft(Bundle savedDraft) {
+            settingsDraft = savedDraft == null ? null : new Bundle(savedDraft);
+            if (settingsDraft != null) {
+                settingsDraft.remove("token");
+                settingsDraft.remove("show_token");
+            }
+        }
 
         Bundle saveDraft() {
             rememberDraft();
-            return settingsDraft;
+            if (settingsDraft == null) return null;
+            Bundle safeDraft = new Bundle(settingsDraft);
+            safeDraft.remove("token");
+            safeDraft.remove("show_token");
+            return safeDraft;
         }
 
         void resetDraft() {
