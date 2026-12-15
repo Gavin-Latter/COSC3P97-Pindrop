@@ -379,11 +379,21 @@ final class Screens {
         private EditText tokenInput;
         private Switch showTokenSwitch;
 
-        void restoreDraft(Bundle savedDraft) { settingsDraft = savedDraft; }
+        void restoreDraft(Bundle savedDraft) {
+            settingsDraft = savedDraft == null ? null : new Bundle(savedDraft);
+            if (settingsDraft != null) {
+                settingsDraft.remove("token");
+                settingsDraft.remove("show_token");
+            }
+        }
 
         Bundle saveDraft() {
             rememberDraft();
-            return settingsDraft;
+            if (settingsDraft == null) return null;
+            Bundle safeDraft = new Bundle(settingsDraft);
+            safeDraft.remove("token");
+            safeDraft.remove("show_token");
+            return safeDraft;
         }
 
         void resetDraft() {
@@ -462,6 +472,8 @@ final class Screens {
             section(page, "MAPILLARY CLIENT TOKEN", "Stored on this device with Android Keystore encryption.");
             tokenInput = new EditText(context);
             tokenInput.setId(R.id.mapillary_token);
+            // Prevent credentials from entering automatic view state.
+            tokenInput.setSaveEnabled(false);
             tokenInput.setTextColor(WHITE);
             tokenInput.setHintTextColor(MUTED);
             tokenInput.setBackground(border(context, INK, MUTED));
