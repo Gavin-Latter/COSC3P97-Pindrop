@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="Theme.Pindrop" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.Pindrop" parent="android:Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#C6EF79</item>
+        <item name="android:windowBackground">#101E25</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:navigationBarColor">#101E25</item>
+    </style>
 </resources>

@@ -1,0 +1,18 @@
+<resources>
+    <item name="start_game" type="id" />
+    <item name="open_settings" type="id" />
+    <item name="open_map" type="id" />
+    <item name="submit_guess" type="id" />
+    <item name="next_round" type="id" />
+    <item name="final_score" type="id" />
+    <item name="play_again" type="id" />
+    <item name="guess_map" type="id" />
+    <item name="round_timer" type="id" />
+    <item name="save_settings" type="id" />
+    <item name="mapillary_token" type="id" />
+    <item name="photo_view" type="id" />
+    <item name="round_label" type="id" />
+    <item name="back_home" type="id" />
+    <item name="world_mode" type="id" />
+    <item name="local_mode" type="id" />
+</resources>
