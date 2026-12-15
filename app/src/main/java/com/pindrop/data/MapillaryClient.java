@@ -20,7 +20,8 @@ import java.util.List;
 final class MapillaryClient {
     private static final int MAX_RESPONSE_CHARACTERS = 1_500_000;
     private static final String IMAGE_FIELDS =
-            "id,computed_geometry,geometry,thumb_2048_url,thumb_1024_url,creator,camera_type,is_pano,computed_rotation";
+            "id,computed_geometry,geometry,thumb_original_url,thumb_2048_url,thumb_1024_url,creator,camera_type,is_pano,"
+                    + "computed_rotation,quality_score,captured_at,width";
 
     /*
      * Executes a single bounded bbox query against Mapillary's Graph API with redirects

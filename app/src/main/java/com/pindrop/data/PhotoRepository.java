@@ -13,15 +13,50 @@ import java.util.Set;
 /** Blocking repository: coordinates practice-deck selection and live region sampling. */
 public final class PhotoRepository {
     private static final long SEARCH_BUDGET_NANOS = 45_000_000_000L;
-    private static final List<GeoPoint> WORLD_REGIONS = Collections.unmodifiableList(Arrays.asList(
-            new GeoPoint(52.372, 4.893), new GeoPoint(48.858, 2.347), new GeoPoint(51.507, -0.128),
-            new GeoPoint(40.714, -74.006), new GeoPoint(37.788, -122.409), new GeoPoint(43.653, -79.383),
-            new GeoPoint(35.660, 139.701), new GeoPoint(37.566, 126.978), new GeoPoint(25.033, 121.565),
-            new GeoPoint(-33.868, 151.209), new GeoPoint(-37.814, 144.963), new GeoPoint(-36.848, 174.763),
-            new GeoPoint(-33.920, 18.424), new GeoPoint(-23.550, -46.633), new GeoPoint(-34.604, -58.382),
-            new GeoPoint(19.433, -99.133), new GeoPoint(38.722, -9.139), new GeoPoint(41.389, 2.170),
-            new GeoPoint(59.329, 18.069), new GeoPoint(52.520, 13.405), new GeoPoint(60.170, 24.938),
-            new GeoPoint(1.290, 103.852), new GeoPoint(13.756, 100.501), new GeoPoint(50.075, 14.438)
+    private static final List<Region> WORLD_REGIONS = Collections.unmodifiableList(Arrays.asList(
+            //North America
+            city("Toronto", 43.653, -79.383), city("New York", 40.714, -74.006),
+            city("San Francisco", 37.788, -122.409), area("Los Angeles", 34.052, -118.244, 20),
+            city("Seattle", 47.606, -122.332), city("Vancouver", 49.283, -123.121),
+            city("Montreal", 45.502, -73.567), city("Atlanta", 33.749, -84.388),
+            city("Denver", 39.739, -104.990), city("Mexico City", 19.433, -99.133),
+            area("Southern Ontario countryside", 43.2, -80.5, 80),
+            //South America
+            city("Sao Paulo", -23.550, -46.633), city("Buenos Aires", -34.604, -58.382),
+            city("Santiago", -33.449, -70.669), city("Bogota", 4.711, -74.072),
+            city("Lima", -12.046, -77.043), city("Curitiba", -25.43, -49.27),
+            //Europe
+            area("London", 51.507, -0.128, 20), city("Paris", 48.858, 2.347),
+            city("Amsterdam", 52.372, 4.893), city("Berlin", 52.520, 13.405),
+            city("Lisbon", 38.722, -9.139), city("Barcelona", 41.389, 2.170),
+            city("Rome", 41.903, 12.496), city("Prague", 50.075, 14.438),
+            city("Vienna", 48.208, 16.373), city("Budapest", 47.498, 19.040),
+            city("Warsaw", 52.230, 21.012), city("Dublin", 53.349, -6.260),
+            city("Edinburgh", 55.953, -3.188), city("Copenhagen", 55.676, 12.568),
+            city("Oslo", 59.913, 10.752), city("Stockholm", 59.329, 18.069),
+            city("Helsinki", 60.170, 24.938), city("Athens", 37.984, 23.728),
+            city("Istanbul", 41.008, 28.978),
+            area("Bavaria countryside", 48.5, 11.5, 80), area("Netherlands countryside", 52.1, 5.6, 60),
+            area("Provence", 43.9, 5.0, 60), area("Tuscany", 43.4, 11.2, 60),
+            area("Poland countryside", 51.5, 19.5, 80), area("Southern Sweden", 57.5, 14.5, 80),
+            //Asia
+            area("Tokyo", 35.660, 139.701, 20), city("Osaka", 34.694, 135.502),
+            city("Seoul", 37.566, 126.978), city("Taipei", 25.033, 121.565),
+            area("Hong Kong", 22.319, 114.169, 12), city("Manila", 14.599, 120.984),
+            city("Bangkok", 13.756, 100.501), city("Ho Chi Minh City", 10.823, 106.630),
+            city("Kuala Lumpur", 3.139, 101.687), area("Singapore", 1.290, 103.852, 12),
+            city("Jakarta", -6.208, 106.846), city("Bangalore", 12.972, 77.595),
+            city("Mumbai", 19.076, 72.878), city("Dubai", 25.205, 55.271),
+            area("Hokkaido", 43.06, 141.35, 80), area("Western Taiwan", 23.8, 120.6, 60),
+            //Africa
+            city("Cape Town", -33.920, 18.424), city("Nairobi", -1.286, 36.817),
+            city("Kampala", 0.347, 32.582), city("Cairo", 30.044, 31.236),
+            city("Tunis", 36.806, 10.181),
+            //Oceania
+            area("Sydney", -33.868, 151.209, 20), area("Melbourne", -37.814, 144.963, 20),
+            city("Brisbane", -27.470, 153.026), city("Perth", -31.950, 115.860),
+            city("Auckland", -36.848, 174.763), area("Christchurch", -43.532, 172.637, 12),
+            area("Waikato countryside", -37.8, 175.3, 60), area("Victoria countryside", -37.5, 144.0, 80)
     ));
 
     private final Random random;
@@ -34,6 +69,31 @@ public final class PhotoRepository {
     PhotoRepository(Random random, MapillaryClient client) {
         this.random = Objects.requireNonNull(random, "random");
         this.client = Objects.requireNonNull(client, "client");
+    }
+
+    /**
+     * Region class for world setting. Now doesn't use fixed km from centre of city and allows
+     * bigger distances equal to radiusKm
+     */
+    private static final class Region {
+        final String name;
+        final GeoPoint centre;
+        final double radiusKm;
+        Region(String name, double latitude, double longitude, double radiusKm) {
+            this.name = name;
+            this.centre = new GeoPoint(latitude, longitude);
+            this.radiusKm = radiusKm;
+        }
+    }
+
+    /** for cities, search within 15km */
+    private static Region city(String name, double latitude, double longitude) {
+        return new Region(name, latitude, longitude, 15);
+    }
+
+    /** for big cities or countryside search in larger area */
+    private static Region area(String name, double latitude, double longitude, double radiusKm) {
+        return new Region(name, latitude, longitude, radiusKm);
     }
 
     /*
@@ -179,11 +239,13 @@ public final class PhotoRepository {
                         random.nextDouble() * 360));
             }
         } else {
-            List<GeoPoint> regions = new ArrayList<>(WORLD_REGIONS);
+            // Sample uniformly by area within each region's own radius.
+            List<Region> regions = new ArrayList<>(WORLD_REGIONS);
             Collections.shuffle(regions, random);
             for (int i = 0; i < 12; i++) {
-                centers.add(GeoMath.destination(regions.get(i), random.nextDouble() * 1.5,
-                        random.nextDouble() * 360));
+                Region region = regions.get(i);
+                double distanceKm = Math.sqrt(random.nextDouble()) * region.radiusKm;
+                centers.add(GeoMath.destination(region.centre, distanceKm, random.nextDouble() * 360));
             }
         }
         return centers;
