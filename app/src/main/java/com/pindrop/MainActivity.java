@@ -9,6 +9,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.widget.FrameLayout;
 import android.widget.Toast;
+
 import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
@@ -21,22 +22,16 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.lifecycle.ViewModelProvider;
+
 import com.pindrop.data.GameMode;
 import com.pindrop.data.GameSettings;
 import com.pindrop.data.GeoPoint;
 import com.pindrop.ui.Ui;
-import java.util.Objects;
 
-/** Thin Android shell: owns lifecycle, permissions, back handling, and screen routing. */
+/** Thin Android shell: owns lifecycle, permissions, back handling, and delegates UI to Screens. */
 public final class MainActivity extends ComponentActivity {
     private GameViewModel model;
-    private FrameLayout root;
-    private HomeScreen homeScreen;
-    private SettingsScreen settingsScreen;
-    private PlayScreen playScreen;
-    private ResultScreen resultScreen;
-    private Screen renderedScreen;
-    private String renderedPhotoId;
+    private Screens screens;
 
     private final ActivityResultLauncher<String[]> locationPermission = registerForActivityResult(
             new ActivityResultContracts.RequestMultiplePermissions(), grants -> {
@@ -49,12 +44,11 @@ public final class MainActivity extends ComponentActivity {
             });
 
     /*
-     * Configures edge-to-edge dark system bars and IME insets, wires all screen delegates to
-     * GameViewModel, restores transient UI bundles (map camera and unsaved settings draft),
-     * and observes GameViewModel's LiveData stream.
+     * Configures edge-to-edge dark system bars and IME insets, wires a single Screens
+     * coordinator to GameViewModel, restores transient UI state, and observes LiveData.
      *
-     * Connects to: HomeScreen, SettingsScreen, PlayScreen, ResultScreen, GameViewModel,
-     * render(), and leave().
+     * Connects to: Screens, GameViewModel, startGame(), openSettingsScreen(), leave(),
+     * and openUrl().
      */
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -64,7 +58,8 @@ public final class MainActivity extends ComponentActivity {
         WindowInsetsControllerCompat controller = new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
         controller.setAppearanceLightStatusBars(false);
         controller.setAppearanceLightNavigationBars(false);
-        root = new FrameLayout(this);
+
+        FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Ui.DEEP);
         setContentView(root);
         ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
@@ -76,47 +71,34 @@ public final class MainActivity extends ComponentActivity {
 
         model = new ViewModelProvider(this).get(GameViewModel.class);
 
-        homeScreen = new HomeScreen(this, root, new HomeScreen.Callbacks() {
+        screens = new Screens(this, root, new Screens.Callbacks() {
             @Override public void onOpenSettings() { openSettingsScreen(); }
             @Override public void onSelectMode(GameMode mode) { model.setMode(mode); }
             @Override public void onStartGame() {
                 if (!model.getUi().settings.practice && !model.getUi().hasToken) openSettingsScreen();
                 else startGame();
             }
-        });
-
-        settingsScreen = new SettingsScreen(this, root, new SettingsScreen.Callbacks() {
             @Override public void onBack() { leave(); }
-            @Override public void onSave(GameSettings settings, String token) {
+            @Override public void onSaveSettings(GameSettings settings, String token) {
                 model.saveSettings(settings, token);
-                if (model.getUi().screen == Screen.HOME) settingsScreen.resetDraft();
+                if (model.getUi().screen == Screen.HOME) screens.resetSettingsDraft();
             }
-            @Override public void onOpenUrl(String url) { openUrl(url); }
-            @Override public String currentToken() { return model.token(); }
-            @Override public GameState currentState() { return model.getUi(); }
-        });
-
-        playScreen = new PlayScreen(this, root, new PlayScreen.Callbacks() {
-            @Override public void onExit() { leave(); }
             @Override public void onPhotoReady(String photoId) { model.photoReady(photoId); }
             @Override public void onPhotoError(String photoId, String error) { model.photoError(photoId, error); }
             @Override public void onGuess(GeoPoint point) { model.guess(point); }
             @Override public void onToggleMap() { model.toggleMap(); }
             @Override public void onSubmit() { model.submit(); }
-        });
-
-        resultScreen = new ResultScreen(this, root, new ResultScreen.Callbacks() {
-            @Override public void onExit() { leave(); }
             @Override public void onNextRound() { model.next(); }
-            @Override public void onPlayAgain() { startGame(); }
             @Override public void onHome() { model.home(); }
-            @Override public void onOpenUrl(String url) { openUrl(url); }
+            @Override public void onRetry() {
+                if (model.getUi().needsLocationForRetry()) startGame();
+                else model.retry();
+            }
+            @Override public void onOpenUrl(String url) { Ui.openUrl(MainActivity.this, url); }
+            @Override public String currentToken() { return model.token(); }
         });
 
-        if (saved != null) {
-            playScreen.restoreCamera(saved.getBundle("map_camera"));
-            settingsScreen.restoreDraft(saved.getBundle("settings_draft"));
-        }
+        screens.restoreInstanceState(saved);
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
@@ -125,71 +107,20 @@ public final class MainActivity extends ComponentActivity {
                 else leave();
             }
         });
-        model.getState().observe(this, this::render);
-    }
 
-    /*
-     * Fast-paths in-place updates for PLAYING and HOME so active views and scroll position stay
-     * intact without flashing, and routes full screen transitions to each screen delegate.
-     *
-     * Connects to: HomeScreen, SettingsScreen, PlayScreen, ResultScreen, StatusScreens,
-     * releaseViews(), and GameViewModel.publish().
-     */
-    private void render(GameState state) {
-        String photoId = state.photo == null ? null : state.photo.id;
-        if (state.screen == Screen.PLAYING && renderedScreen == Screen.PLAYING && Objects.equals(renderedPhotoId, photoId)) {
-            playScreen.update(state);
-            return;
-        }
-        if (state.screen == Screen.HOME && renderedScreen == Screen.HOME && homeScreen.isMounted()) {
-            homeScreen.update(state);
-            return;
-        }
-        if (state.screen == Screen.SETTINGS && renderedScreen == Screen.SETTINGS) {
-            if (state.error != null) Toast.makeText(this, state.error, Toast.LENGTH_LONG).show();
-            return;
-        }
-        releaseViews();
-        root.removeAllViews();
-        renderedScreen = state.screen;
-        renderedPhotoId = photoId;
-        switch (state.screen) {
-            case HOME: homeScreen.show(state); break;
-            case SETTINGS: settingsScreen.show(state); break;
-            case LOCATING:
-            case LOADING: StatusScreens.showLoading(this, root, state, model::home); break;
-            case PLAYING: playScreen.show(state); break;
-            case RESULT: resultScreen.showRound(state); break;
-            case FINISHED: resultScreen.showFinal(state); break;
-            case ERROR: StatusScreens.showError(this, root, state, new StatusScreens.ErrorCallbacks() {
-                @Override public void onRetry() {
-                    if (model.getUi().settings.mode == GameMode.LOCAL && model.getUi().localCenter == null) startGame();
-                    else model.retry();
-                }
-                @Override public void onOpenSettings() { openSettingsScreen(); }
-                @Override public void onHome() { model.home(); }
-            }); break;
-        }
-    }
-
-    private void releaseViews() {
-        playScreen.release();
-        resultScreen.release();
-        homeScreen.clear();
-        settingsScreen.clear();
+        model.getState().observe(this, screens::render);
     }
 
     private void openSettingsScreen() {
-        settingsScreen.resetDraft();
+        screens.resetSettingsDraft();
         model.openSettings();
     }
 
     /*
-     * Checks foreground location permission only when starting a LOCAL game so Worldwide and
-     * Practice players are never prompted for GPS access.
+     * Checks foreground location permission only when starting a LOCAL game so Worldwide
+     * and Practice players are never prompted for GPS access.
      *
-     * Connects to: locationPermission, GameViewModel.start(), HomeScreen, ResultScreen,
-     * and StatusScreens.
+     * Connects to: locationPermission, GameViewModel.start(), and Screens.Callbacks.
      */
     private void startGame() {
         if (model.getUi().settings.mode == GameMode.LOCAL
@@ -204,6 +135,12 @@ public final class MainActivity extends ComponentActivity {
         }
     }
 
+    /*
+     * Prompts for confirmation before abandoning an active round, result, or load screen,
+     * while returning directly from Settings after discarding any unsaved draft.
+     *
+     * Connects to: Screens.resetSettingsDraft(), GameViewModel.home(), and back handling.
+     */
     private void leave() {
         Screen screen = model.getUi().screen;
         if (screen == Screen.PLAYING || screen == Screen.RESULT || screen == Screen.LOADING || screen == Screen.LOCATING) {
@@ -214,7 +151,7 @@ public final class MainActivity extends ComponentActivity {
                     .setNegativeButton("Keep exploring", null)
                     .show();
         } else {
-            settingsScreen.resetDraft();
+            screens.resetSettingsDraft();
             model.home();
         }
     }
@@ -229,29 +166,21 @@ public final class MainActivity extends ComponentActivity {
 
     @Override protected void onResume() {
         super.onResume();
-        playScreen.onResume();
-        resultScreen.onResume();
+        screens.onResume();
     }
 
     @Override protected void onPause() {
-        playScreen.onPause();
-        resultScreen.onPause();
+        screens.onPause();
         super.onPause();
     }
 
     @Override protected void onSaveInstanceState(@NonNull Bundle out) {
-        if (model.getUi().screen == Screen.PLAYING) {
-            Bundle camera = playScreen.saveCamera();
-            if (camera != null) out.putBundle("map_camera", camera);
-        }
-        if (model.getUi().screen == Screen.SETTINGS) {
-            out.putBundle("settings_draft", settingsScreen.saveDraft());
-        }
+        screens.saveInstanceState(out, model.getUi().screen);
         super.onSaveInstanceState(out);
     }
 
     @Override protected void onDestroy() {
-        releaseViews();
+        screens.release();
         super.onDestroy();
     }
 }

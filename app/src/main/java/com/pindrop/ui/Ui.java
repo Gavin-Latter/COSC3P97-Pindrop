@@ -1,12 +1,14 @@
 package com.pindrop.ui;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.net.Uri;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
@@ -14,6 +16,8 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
+
 import java.util.Locale;
 
 /** Shared native-view typography, colors, layout scaffolds, and formatting helpers. */
@@ -36,8 +40,8 @@ public final class Ui {
      * Takes a float radius instead of int so both screen layouts and overlay components
      * (StreetPhotoView, GuessMap) can share one rounded-rectangle factory.
      *
-     * Connects to: Ui.border(), Ui.button(), Ui.compactButton(), HomeScreen, SettingsScreen,
-     * PlayScreen, ResultScreen, StreetPhotoView, and GuessMap.
+     * Connects to: Ui.border(), Ui.styleButton(), Ui.compactButton(), Screens,
+     * StreetPhotoView, and GuessMap.
      */
     public static GradientDrawable background(Context context, int color, float radius) {
         GradientDrawable drawable = new GradientDrawable();
@@ -56,17 +60,43 @@ public final class Ui {
      * Wraps a shape drawable in a RippleDrawable (API 21+, safe for minSdk 23) using the same
      * drawable as both content and mask so touch ripples clip cleanly to rounded corners.
      *
-     * Connects to: Ui.button(), Ui.compactButton(), and HomeScreen.
+     * Connects to: Ui.styleButton(), Ui.compactButton(), and Screens.
      */
     public static Drawable ripple(Drawable content) {
         return new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), content, content);
     }
 
     /*
+     * Centralizes primary/secondary button coloring and ripple backgrounds so Ui.button(),
+     * Home mode toggles, and Settings pills all share one styling path.
+     *
+     * Connects to: Ui.background(), Ui.border(), Ui.ripple(), Ui.button(), and Screens.
+     */
+    public static void styleButton(Context context, Button view, boolean primary) {
+        view.setTextColor(primary ? DEEP : WHITE);
+        Drawable shape = primary ? background(context, MINT, 20) : border(context, PANEL, MUTED);
+        view.setBackground(ripple(shape));
+    }
+
+    /*
+     * Centralizes external browser launching with a consistent Toast fallback so
+     * MainActivity and GuessMap don't duplicate Intent.ACTION_VIEW try/catch blocks.
+     *
+     * Connects to: MainActivity (via Screens.Callbacks.onOpenUrl) and GuessMap.
+     */
+    public static void openUrl(Context context, String url) {
+        try {
+            context.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (RuntimeException ignored) {
+            Toast.makeText(context, "No browser is available to open this link.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /*
      * Disables default font padding and adds 4 dp line spacing so multi-line headings and body
      * copy align predictably across different Android device fonts.
      *
-     * Connects to: Ui.centered() and all screen classes.
+     * Connects to: Ui.centered() and Screens.
      */
     public static TextView text(Context context, String value, int size, int color, boolean bold) {
         TextView view = new TextView(context);
@@ -118,10 +148,10 @@ public final class Ui {
     }
 
     /*
-     * Enforces a 54 dp minimum height, attaches an optional view ID (for UI tests), and wraps
-     * the background in ripple() so every screen shares one button factory.
+     * Enforces a 54 dp minimum height, attaches an optional view ID (for UI tests), and
+     * delegates colors/ripple to styleButton() so every screen shares one button factory.
      *
-     * Connects to: Ui.background(), Ui.border(), Ui.ripple(), Ui.link(), and all screen classes.
+     * Connects to: Ui.styleButton(), Ui.link(), and Screens.
      */
     public static Button button(Context context, String label, boolean primary, int id, Runnable action) {
         Button view = new Button(context);
@@ -129,9 +159,7 @@ public final class Ui {
         view.setTextSize(16);
         view.setAllCaps(false);
         view.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        view.setTextColor(primary ? DEEP : WHITE);
-        Drawable shape = primary ? background(context, MINT, 20) : border(context, PANEL, MUTED);
-        view.setBackground(ripple(shape));
+        styleButton(context, view, primary);
         view.setPadding(dp(context, 16), dp(context, 10), dp(context, 16), dp(context, 10));
         view.setMinimumHeight(dp(context, 54));
         if (id != View.NO_ID) view.setId(id);
@@ -174,7 +202,7 @@ public final class Ui {
      * Mounts a full-screen ScrollView with a padded vertical LinearLayout into root so every
      * scrolling screen shares consistent outer margins and viewport behavior.
      *
-     * Connects to: HomeScreen, SettingsScreen, ResultScreen, and StatusScreens.
+     * Connects to: Screens.
      */
     public static LinearLayout scrollPage(Context context, FrameLayout root, int padding) {
         ScrollView scroll = new ScrollView(context);
@@ -192,7 +220,7 @@ public final class Ui {
      * the scroll page's bottom padding to match the bar's measured height so content never
      * gets hidden behind the footer.
      *
-     * Connects to: HomeScreen.show() and SettingsScreen.show().
+     * Connects to: Screens.addStickyFooter().
      */
     public static void stickyFooter(Context context, FrameLayout root, LinearLayout page,
                                     int pagePadding, LinearLayout footer) {

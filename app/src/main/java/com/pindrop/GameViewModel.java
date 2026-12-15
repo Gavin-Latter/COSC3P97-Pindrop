@@ -6,10 +6,12 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+
 import androidx.lifecycle.AndroidViewModel;
 import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.SavedStateHandle;
+
 import com.pindrop.data.GameMode;
 import com.pindrop.data.GameSettings;
 import com.pindrop.data.GeoMath;
@@ -18,7 +20,10 @@ import com.pindrop.data.PhotoRepository;
 import com.pindrop.data.RoundResult;
 import com.pindrop.data.StreetPhoto;
 import com.pindrop.platform.LocationProvider;
+import com.pindrop.platform.SessionBundleCodec;
 import com.pindrop.platform.SettingsStore;
+import com.pindrop.platform.TokenStore;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -31,6 +36,7 @@ import java.util.concurrent.Future;
 public final class GameViewModel extends AndroidViewModel {
     private final SavedStateHandle saved;
     private final SettingsStore store;
+    private final TokenStore tokenStore;
     private final PhotoRepository repository = new PhotoRepository();
     private final LocationProvider locationProvider;
     private final ExecutorService executor = Executors.newFixedThreadPool(2);
@@ -63,16 +69,16 @@ public final class GameViewModel extends AndroidViewModel {
     };
 
     /*
-     * Loads persisted settings, best score, and Keystore token status, then restores any
-     * in-progress session from SavedStateHandle. Trusts SettingsStore directly without any
-     * BuildConfig debug override so debug builds behave identically to release.
+     * Loads persisted settings, best score, and Keystore token status from their dedicated
+     * stores, then restores any in-progress session from SavedStateHandle.
      *
-     * Connects to: SettingsStore, LocationProvider, token(), and restore().
+     * Connects to: SettingsStore, TokenStore, LocationProvider, token(), and restore().
      */
     public GameViewModel(Application application, SavedStateHandle savedStateHandle) {
         super(application);
         saved = savedStateHandle;
         store = new SettingsStore(application);
+        tokenStore = new TokenStore(application);
         locationProvider = new LocationProvider(application);
         ui.settings = store.loadSettings();
         ui.bestScore = store.getBestScore();
@@ -85,13 +91,12 @@ public final class GameViewModel extends AndroidViewModel {
     public LiveData<GameState> getState() { return state; }
 
     /*
-     * Reads exclusively from Android Keystore via SettingsStore (Bring-Your-Own-Token flow).
+     * Reads exclusively from Android Keystore via TokenStore (Bring-Your-Own-Token flow).
      *
-     * Connects to: SettingsStore.loadToken(), MainActivity.settingsScreen(), and
-     * PhotoRepository.nextPhoto().
+     * Connects to: TokenStore.loadToken(), MainActivity, and PhotoRepository.nextPhoto().
      */
     public String token() {
-        return store.loadToken();
+        return tokenStore.loadToken();
     }
 
     private GameState copy() { return new GameState(ui); }
@@ -100,7 +105,7 @@ public final class GameViewModel extends AndroidViewModel {
      * Shared reset factory used by home(), start(), and restore() fallback so settings,
      * bestScore, and hasToken stay consistently populated on a fresh GameState.
      *
-     * Connects to: home(), start(), restore(), and SettingsStore.
+     * Connects to: home(), start(), restore(), SettingsStore, and TokenStore.
      */
     private GameState freshState(GameSettings settings) {
         GameState next = new GameState();
@@ -114,7 +119,7 @@ public final class GameViewModel extends AndroidViewModel {
      * Single exit point for all UI state changes; optionally snapshots the session into
      * SavedStateHandle (skipped on 200 ms timer ticks to avoid excessive Bundle writes).
      *
-     * Connects to: persist() and MainActivity.render() (via LiveData observer).
+     * Connects to: persist() and Screens.render() (via MainActivity LiveData observer).
      */
     private void publish(GameState next, boolean save) {
         ui = next;
@@ -131,7 +136,7 @@ public final class GameViewModel extends AndroidViewModel {
 
     public void saveSettings(GameSettings settings, String token) {
         try {
-            store.saveToken(token.trim());
+            tokenStore.saveToken(token.trim());
             store.saveSettings(settings);
             GameState next = copy();
             next.settings = settings;
@@ -150,8 +155,7 @@ public final class GameViewModel extends AndroidViewModel {
      * Delegates to GameSettings.withMode() so switching to LOCAL automatically enforces
      * practice = false in one place.
      *
-     * Connects to: GameSettings.withMode(), SettingsStore.saveSettings(), and
-     * MainActivity.homeScreen().
+     * Connects to: GameSettings.withMode(), SettingsStore.saveSettings(), and Screens.Home.
      */
     public void setMode(GameMode mode) {
         GameSettings settings = ui.settings.withMode(mode);
@@ -229,7 +233,7 @@ public final class GameViewModel extends AndroidViewModel {
     }
 
     public void retry() {
-        if (ui.settings.mode == GameMode.LOCAL && ui.localCenter == null) start();
+        if (ui.needsLocationForRetry()) start();
         else loadNext();
     }
 
@@ -331,7 +335,7 @@ public final class GameViewModel extends AndroidViewModel {
      * Starts the round countdown only after StreetPhotoView confirms pixels are on screen,
      * keeping timed rounds fair on slow connections.
      *
-     * Connects to: StreetPhotoView.Listener.onReady(), MainActivity.playScreen(), and tick.
+     * Connects to: StreetPhotoView.Listener.onReady(), Screens.Play, and tick.
      */
     public void photoReady(String photoId) {
         if (ui.screen != Screen.PLAYING || ui.photoReady || ui.photo == null || !ui.photo.id.equals(photoId)) return;
@@ -350,7 +354,7 @@ public final class GameViewModel extends AndroidViewModel {
      * Freezes the remaining seconds if the photo fails to render so the player isn't
      * penalized while retrying or switching to the flat fallback.
      *
-     * Connects to: StreetPhotoView.Listener.onError() and MainActivity.playScreen().
+     * Connects to: StreetPhotoView.Listener.onError() and Screens.Play.
      */
     public void photoError(String photoId, String error) {
         if (ui.screen != Screen.PLAYING || ui.photo == null || !ui.photo.id.equals(photoId)) return;
@@ -392,8 +396,7 @@ public final class GameViewModel extends AndroidViewModel {
      * Scores the round using GeoMath.distanceKm() and GeoMath.score(), appends an immutable
      * RoundResult, and transitions to Screen.RESULT. Allows null guesses only on timeout.
      *
-     * Connects to: GeoMath.distanceKm(), GeoMath.score(), RoundResult, tick, and
-     * MainActivity.playScreen().
+     * Connects to: GeoMath.distanceKm(), GeoMath.score(), RoundResult, tick, and Screens.Play.
      */
     public void submit(boolean timedOut) {
         if (ui.screen != Screen.PLAYING || ui.photo == null
@@ -427,122 +430,32 @@ public final class GameViewModel extends AndroidViewModel {
     }
 
     /*
-     * Serializes the active session into SavedStateHandle so an in-progress game survives
-     * Android background process death.
+     * Delegates Bundle serialization to SessionBundleCodec so GameViewModel focuses purely
+     * on game state transitions.
      *
-     * Connects to: publish(), restore(), pointBundle(), and photoBundle().
+     * Connects to: SessionBundleCodec.writeSession(), publish(), and restore().
      */
     private void persist() {
-        Bundle bundle = new Bundle();
-        bundle.putString("screen", ui.screen.name());
-        bundle.putLong("deadline", deadline);
-        bundle.putInt("rounds", ui.settings.rounds);
-        bundle.putInt("time", ui.settings.timeLimitSeconds);
-        bundle.putString("mode", ui.settings.mode.name());
-        bundle.putBoolean("practice", ui.settings.practice);
-        bundle.putBoolean("panorama", ui.settings.panorama);
-        bundle.putBundle("photo", photoBundle(ui.photo));
-        bundle.putBundle("guess", pointBundle(ui.guess));
-        bundle.putBundle("center", pointBundle(ui.localCenter));
-        bundle.putBoolean("map", ui.mapOpen);
-        bundle.putInt("seconds", ui.secondsRemaining);
-        bundle.putString("error", ui.error);
-        ArrayList<Bundle> results = new ArrayList<>();
-        for (RoundResult result : ui.results) {
-            Bundle entry = new Bundle();
-            entry.putBundle("photo", photoBundle(result.photo));
-            entry.putBundle("guess", pointBundle(result.guess));
-            if (result.distanceKm != null) entry.putDouble("distance", result.distanceKm);
-            entry.putInt("score", result.score);
-            entry.putBoolean("timeout", result.timedOut);
-            results.add(entry);
-        }
-        bundle.putParcelableArrayList("results", results);
-        saved.set("session", bundle);
+        saved.set("session", SessionBundleCodec.writeSession(ui, deadline));
     }
 
     /*
-     * Rehydrates the saved session on process recreation and resumes any interrupted
+     * Rehydrates the saved session via SessionBundleCodec and resumes any interrupted
      * loading/prefetching. Falls back to freshState() if the Bundle is corrupt or outdated.
      *
-     * Connects to: persist(), freshState(), retry(), prepareNext(), readPhoto(), and readPoint().
+     * Connects to: SessionBundleCodec.readSession(), freshState(), retry(), and prepareNext().
      */
-    @SuppressWarnings("deprecation")
     private void restore() {
         Bundle bundle = saved.get("session");
         if (bundle == null) return;
         try {
-            ui.screen = Screen.valueOf(bundle.getString("screen", "HOME"));
-            deadline = bundle.getLong("deadline");
-            ui.settings = new GameSettings(
-                    bundle.getInt("rounds", 5),
-                    bundle.getInt("time", 60),
-                    GameMode.valueOf(bundle.getString("mode", "WORLD")),
-                    bundle.getBoolean("panorama"),
-                    bundle.getBoolean("practice", true));
-            ui.photo = readPhoto(bundle.getBundle("photo"));
-            ui.guess = readPoint(bundle.getBundle("guess"));
-            ui.localCenter = readPoint(bundle.getBundle("center"));
-            ui.mapOpen = bundle.getBoolean("map");
-            ui.secondsRemaining = bundle.getInt("seconds", ui.settings.timeLimitSeconds);
-            ui.error = bundle.getString("error");
-            ArrayList<RoundResult> results = new ArrayList<>();
-            ArrayList<Bundle> entries = bundle.getParcelableArrayList("results");
-            if (entries != null) {
-                for (Bundle entry : entries) {
-                    results.add(new RoundResult(
-                            readPhoto(entry.getBundle("photo")),
-                            readPoint(entry.getBundle("guess")),
-                            entry.containsKey("distance") ? entry.getDouble("distance") : null,
-                            entry.getInt("score"),
-                            entry.getBoolean("timeout")));
-                }
-            }
-            ui.results = Collections.unmodifiableList(results);
+            deadline = SessionBundleCodec.readSession(bundle, ui);
             if (ui.screen == Screen.LOADING || ui.screen == Screen.LOCATING) main.post(this::retry);
             else if (ui.screen == Screen.PLAYING) main.post(this::prepareNext);
         } catch (RuntimeException ignored) {
             ui = freshState(store.loadSettings());
             deadline = 0;
         }
-    }
-
-    private static Bundle pointBundle(GeoPoint point) {
-        if (point == null) return null;
-        Bundle out = new Bundle();
-        out.putDouble("lat", point.latitude);
-        out.putDouble("lon", point.longitude);
-        return out;
-    }
-
-    private static GeoPoint readPoint(Bundle bundle) {
-        return bundle == null ? null : new GeoPoint(bundle.getDouble("lat"), bundle.getDouble("lon"));
-    }
-
-    private static Bundle photoBundle(StreetPhoto photo) {
-        if (photo == null) return null;
-        Bundle out = new Bundle();
-        out.putString("id", photo.id);
-        out.putBundle("point", pointBundle(photo.location));
-        out.putString("url", photo.imageUrl);
-        out.putString("creator", photo.creator);
-        out.putString("source", photo.sourceUrl);
-        out.putString("title", photo.title);
-        out.putBoolean("pano", photo.isPanorama);
-        out.putBoolean("practice", photo.isPractice);
-        out.putString("license", photo.licenseName);
-        out.putString("licenseUrl", photo.licenseUrl);
-        out.putString("note", photo.attributionNote);
-        if (photo.computedRotation != null) out.putFloatArray("rotation", photo.computedRotation);
-        return out;
-    }
-
-    private static StreetPhoto readPhoto(Bundle b) {
-        return b == null ? null : new StreetPhoto(
-                b.getString("id", ""), readPoint(b.getBundle("point")), b.getString("url", ""),
-                b.getString("creator", ""), b.getString("source", ""), b.getString("title", ""),
-                b.getBoolean("pano"), b.getBoolean("practice"), b.getString("license", ""),
-                b.getString("licenseUrl", ""), b.getString("note", ""), b.getFloatArray("rotation"));
     }
 
     private static String message(Exception error, String fallback) {

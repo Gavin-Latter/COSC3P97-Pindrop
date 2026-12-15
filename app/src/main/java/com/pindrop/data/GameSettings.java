@@ -28,7 +28,7 @@ public final class GameSettings {
      * settings snapshot. Automatically turns off practice when switching to LOCAL because
      * Nearby mode requires live Mapillary imagery.
      *
-     * Connects to: GameViewModel.setMode() and MainActivity.settingsScreen() (Horizon pills).
+     * Connects to: GameViewModel.setMode() and Screens.Settings.
      */
     public GameSettings withMode(GameMode mode) {
         return new GameSettings(rounds, timeLimitSeconds, mode, panorama,
@@ -39,7 +39,7 @@ public final class GameSettings {
      * Fluent copy helper so callers changing round count don't have to repeat all five
      * constructor arguments.
      *
-     * Connects to: MainActivity.settingsScreen() (Game Length pills).
+     * Connects to: Screens.Settings.
      */
     public GameSettings withRounds(int rounds) {
         return new GameSettings(rounds, timeLimitSeconds, mode, panorama, practice);
@@ -48,7 +48,7 @@ public final class GameSettings {
     /*
      * Fluent copy helper for changing the per-round timer without repeating all fields.
      *
-     * Connects to: MainActivity.settingsScreen() (Time Per Round pills).
+     * Connects to: Screens.Settings.
      */
     public GameSettings withTimeLimit(int seconds) {
         return new GameSettings(rounds, seconds, mode, panorama, practice);
@@ -57,22 +57,22 @@ public final class GameSettings {
     /*
      * Fluent copy helper for toggling 360° panorama mode without repeating all fields.
      *
-     * Connects to: MainActivity.settingsScreen() (Street View pills).
+     * Connects to: Screens.Settings.
      */
     public GameSettings withPanorama(boolean panorama) {
         return new GameSettings(rounds, timeLimitSeconds, mode, panorama, practice);
     }
 
     /*
-     * Enforces all Practice-mode invariants in one place: caps rounds at 5 (the size of
-     * PracticeDeck), forces WORLD mode, and disables 360° panoramas since bundled photos
-     * are flat.
+     * Enforces all Practice-mode invariants in one place: caps rounds at
+     * PracticeDeck.photos.size(), forces WORLD mode, and disables 360° panoramas since
+     * bundled photos are flat.
      *
-     * Connects to: MainActivity.settingsScreen() (Photo Source pills) and PracticeDeck.
+     * Connects to: Screens.Settings and PracticeDeck.photos.
      */
     public GameSettings withPractice(boolean practice) {
         return new GameSettings(
-                practice ? Math.min(rounds, 5) : rounds,
+                practice ? Math.min(rounds, PracticeDeck.photos.size()) : rounds,
                 timeLimitSeconds,
                 practice ? GameMode.WORLD : mode,
                 !practice && panorama,

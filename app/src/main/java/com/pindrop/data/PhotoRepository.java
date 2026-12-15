@@ -1,18 +1,7 @@
 package com.pindrop.data;
 
-import org.json.JSONArray;
-import org.json.JSONException;
-import org.json.JSONObject;
-
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
-import java.net.URL;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -21,10 +10,9 @@ import java.util.Objects;
 import java.util.Random;
 import java.util.Set;
 
-/** Blocking repository: invoke on a worker executor, never on the Android main thread. */
+/** Blocking repository: coordinates practice-deck selection and live region sampling. */
 public final class PhotoRepository {
     private static final long SEARCH_BUDGET_NANOS = 45_000_000_000L;
-    private static final int MAX_RESPONSE_CHARACTERS = 1_500_000;
     private static final List<GeoPoint> WORLD_REGIONS = Collections.unmodifiableList(Arrays.asList(
             new GeoPoint(52.372, 4.893), new GeoPoint(48.858, 2.347), new GeoPoint(51.507, -0.128),
             new GeoPoint(40.714, -74.006), new GeoPoint(37.788, -122.409), new GeoPoint(43.653, -79.383),
@@ -35,14 +23,28 @@ public final class PhotoRepository {
             new GeoPoint(59.329, 18.069), new GeoPoint(52.520, 13.405), new GeoPoint(60.170, 24.938),
             new GeoPoint(1.290, 103.852), new GeoPoint(13.756, 100.501), new GeoPoint(50.075, 14.438)
     ));
+
     private final Random random;
+    private final MapillaryClient client;
 
-    public PhotoRepository() { this(new Random()); }
+    public PhotoRepository() { this(new Random(), new MapillaryClient()); }
 
-    public PhotoRepository(Random random) {
+    public PhotoRepository(Random random) { this(random, new MapillaryClient()); }
+
+    PhotoRepository(Random random, MapillaryClient client) {
         this.random = Objects.requireNonNull(random, "random");
+        this.client = Objects.requireNonNull(client, "client");
     }
 
+    /*
+     * Routes Practice rounds to the bundled PracticeDeck and live rounds through a
+     * 45-second deadline-bounded region loop, delegating HTTP and JSON work to
+     * MapillaryClient so this class only owns selection and retry policy.
+     *
+     * Connects to: PracticeDeck.photos, GeoMath.searchBoxes(), GeoMath.distanceKm(),
+     * MapillaryClient.query(), searchCenters(), checkInterrupted(), and
+     * GameViewModel (loadNext() & prepareNext()).
+     */
     public StreetPhoto nextPhoto(String token, GameSettings settings, GeoPoint localCenter,
                                  Set<String> excludedIds) throws PhotoLoadException {
         Objects.requireNonNull(settings, "settings");
@@ -59,7 +61,7 @@ public final class PhotoRepository {
             for (StreetPhoto photo : PracticeDeck.photos) {
                 if (!excludedIds.contains(photo.id)) remaining.add(photo);
             }
-            // UI limits practice games to five rounds. A later caller can deliberately cycle the deck.
+            // UI limits practice games to PracticeDeck.photos.size() rounds; a later caller can deliberately cycle the deck.
             List<StreetPhoto> deck = remaining.isEmpty() ? PracticeDeck.photos : remaining;
             return deck.get(random.nextInt(deck.size()));
         }
@@ -85,8 +87,10 @@ public final class PhotoRepository {
                 if (System.nanoTime() >= deadline) break;
                 List<StreetPhoto> photos;
                 try {
-                    photos = query(cleanToken, box, settings.panorama, deadline);
-                } catch (ApiFailure failure) {
+                    photos = client.query(cleanToken, box, settings.panorama, deadline);
+                } catch (PhotoLoadException cancelled) {
+                    throw cancelled;
+                } catch (MapillaryClient.ApiFailure failure) {
                     checkInterrupted();
                     // Auth and request-limit failures need action, not repeated region requests.
                     if (failure.stopRetries) throw new PhotoLoadException(failure.getMessage());
@@ -127,6 +131,12 @@ public final class PhotoRepository {
         throw new PhotoLoadException("No new " + kind + " were found in the sampled regions. Retry to search different regions.");
     }
 
+    /*
+     * Uses sqrt(random) radius weighting in LOCAL mode so sampled points are uniformly
+     * distributed by area across the 47 km disk rather than clustering at the center.
+     *
+     * Connects to: GeoMath.destination() and nextPhoto().
+     */
     private List<GeoPoint> searchCenters(GameMode mode, GeoPoint localCenter) {
         List<GeoPoint> centers = new ArrayList<>();
         if (mode == GameMode.LOCAL) {
@@ -146,164 +156,13 @@ public final class PhotoRepository {
         return centers;
     }
 
-    private List<StreetPhoto> query(String token, SearchBox box, boolean panorama,
-                                    long deadline) throws IOException {
-        String fields = "id,computed_geometry,geometry,thumb_2048_url,thumb_1024_url,creator,camera_type,computed_rotation";
-        String query = "bbox=" + encode(box.queryValue()) + "&limit=50&fields=" + encode(fields)
-                + "&is_pano=" + panorama;
-        HttpURLConnection connection = (HttpURLConnection) new URL("https://graph.mapillary.com/images?" + query).openConnection();
-        connection.setConnectTimeout(timeoutMillis(deadline, 8_000));
-        connection.setReadTimeout(timeoutMillis(deadline, 10_000));
-        connection.setInstanceFollowRedirects(false);
-        connection.setRequestProperty("Authorization", "OAuth " + token);
-        connection.setRequestProperty("Accept", "application/json");
-        connection.setRequestProperty("User-Agent", "Pindrop/1.0 Android geography game");
-        try {
-            checkInterrupted();
-            int status = connection.getResponseCode();
-            InputStream stream = status >= 200 && status <= 299
-                    ? connection.getInputStream() : connection.getErrorStream();
-            String body = readBody(stream, connection, deadline);
-            JSONObject json = null;
-            try { json = new JSONObject(body); } catch (JSONException ignored) { }
-            JSONObject error = json == null ? null : json.optJSONObject("error");
-            int errorCode = error == null ? -1 : error.optInt("code", -1);
-            if (status < 200 || status > 299 || (json != null && json.has("error"))) {
-                if (status == 401 || status == 403 || errorCode == 102 || errorCode == 190) {
-                    throw new ApiFailure("Mapillary rejected the token. Check the client access token in Settings.", true);
-                }
-                if (status == 429 || errorCode == 4 || errorCode == 17 || errorCode == 32 || errorCode == 613) {
-                    throw new ApiFailure("Mapillary's request limit was reached. Wait a little before retrying.", true);
-                }
-                if (status >= 500 && status <= 599) {
-                    throw new ApiFailure("Mapillary is temporarily unavailable. Try again shortly.", false);
-                }
-                throw new ApiFailure("Mapillary could not complete the image search (HTTP " + status
-                        + "). Retry, or check your app access token.", true);
-            }
-            JSONArray data = json == null ? null : json.optJSONArray("data");
-            if (data == null) throw new IOException("Missing image data");
-            boolean hasImageUrl = false;
-            List<StreetPhoto> photos = new ArrayList<>();
-            for (int index = 0; index < data.length(); index++) {
-                checkInterrupted();
-                JSONObject item = data.optJSONObject(index);
-                if (item == null) continue;
-                if (imageUrl(item) != null) hasImageUrl = true;
-                StreetPhoto photo = parsePhoto(item);
-                if (photo != null) photos.add(photo);
-            }
-            if (data.length() > 0 && !hasImageUrl) {
-                throw new ApiFailure("Mapillary returned locations without photo URLs. Check that your app token has imagery access, or use practice mode.", true);
-            }
-            return photos;
-        } finally {
-            connection.disconnect();
-        }
-    }
-
-    private static String readBody(InputStream stream, HttpURLConnection connection, long deadline)
-            throws IOException {
-        if (stream == null) return "";
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
-            StringBuilder content = new StringBuilder();
-            char[] chunk = new char[4096];
-            while (content.length() <= MAX_RESPONSE_CHARACTERS) {
-                checkInterrupted();
-                connection.setReadTimeout(timeoutMillis(deadline, 10_000));
-                int count = reader.read(chunk);
-                if (count < 0) break;
-                content.append(chunk, 0, count);
-            }
-            if (content.length() > MAX_RESPONSE_CHARACTERS) throw new IOException("Response too large");
-            return content.toString();
-        }
-    }
-
     /*
-     * Validates required Mapillary fields (numeric ID, coordinates, HTTPS image URL, and
-     * CC BY-SA creator attribution) and rejects 360° panoramas that lack OpenSfM
-     * computed_rotation data so every 360° round is guaranteed to be horizon-locked.
+     * Shared package-private cancellation guard reused by MapillaryClient so both classes
+     * abort promptly with the same PhotoLoadException when a worker Future is cancelled.
      *
-     * Connects to: PhotoRepository.query(), PhotoRepository.imageUrl(),
-     * PhotoRepository.parseRotation(), GeoPoint constructor, and StreetPhoto constructor.
+     * Connects to: nextPhoto(), MapillaryClient.query(), and MapillaryClient.readBody().
      */
-    private static StreetPhoto parsePhoto(JSONObject json) {
-        String id = json.optString("id", "");
-        if (!id.matches("[0-9]+")) return null;
-        JSONObject geometry = json.optJSONObject("computed_geometry");
-        if (geometry == null) geometry = json.optJSONObject("geometry");
-        JSONArray coordinates = geometry == null ? null : geometry.optJSONArray("coordinates");
-        if (coordinates == null || coordinates.length() < 2) return null;
-        GeoPoint location;
-        try {
-            location = new GeoPoint(coordinates.getDouble(1), coordinates.getDouble(0));
-        } catch (JSONException | IllegalArgumentException invalidGeometry) {
-            return null;
-        }
-        String imageUrl = imageUrl(json);
-        if (imageUrl == null) return null;
-        JSONObject contributor = json.optJSONObject("creator");
-        String creator = contributor == null ? "" : contributor.optString("username", "").trim();
-        if (creator.isEmpty()) return null; // Do not serve an image without contributor attribution.
-        boolean panorama = "spherical".equals(json.optString("camera_type"))
-                || "equirectangular".equals(json.optString("camera_type"))
-                || json.optBoolean("is_pano", false);
-        float[] rotation = parseRotation(json);
-
-        if (panorama && rotation == null) return null; // Skip 360° captures missing horizon-lock data.
-
-        return new StreetPhoto(id, location, imageUrl, creator,
-                "https://www.mapillary.com/app/?pKey=" + id + "&focus=photo", "Street view",
-                panorama, false, "CC BY-SA 4.0", "https://creativecommons.org/licenses/by-sa/4.0/",
-                "Mapillary imagery. Displayed with zoom and crop.", rotation);
-    }
-
-    /*
-     * Extracts Mapillary's 3-float OpenSfM axis-angle vector so PanoramaTextureView can
-     * horizon-level tilted 360° captures. Returns null if SfM data is missing or non-finite
-     * so the viewer gracefully falls back to the unrotated image.
-     *
-     * Connects to: PhotoRepository.parsePhoto() and StreetPhoto.computedRotation.
-     */
-    private static float[] parseRotation(JSONObject json) {
-        JSONArray array = json.optJSONArray("computed_rotation");
-        if (array == null || array.length() != 3) return null;
-        float[] rotation = new float[3];
-        for (int i = 0; i < 3; i++) {
-            double value = array.optDouble(i, Double.NaN);
-            if (!Double.isFinite(value)) return null;
-            rotation[i] = (float) value;
-        }
-        return rotation;
-    }
-
-    private static String imageUrl(JSONObject json) {
-        String large = json.optString("thumb_2048_url", "");
-        if (large.startsWith("https://")) return large;
-        String small = json.optString("thumb_1024_url", "");
-        return small.startsWith("https://") ? small : null;
-    }
-
-    private static int timeoutMillis(long deadline, int maximum) throws SocketTimeoutException {
-        long remainingMillis = (deadline - System.nanoTime()) / 1_000_000L;
-        if (remainingMillis <= 0) throw new SocketTimeoutException("Search deadline reached");
-        return (int) Math.max(1, Math.min(maximum, remainingMillis));
-    }
-
-    private static void checkInterrupted() throws PhotoLoadException {
+    static void checkInterrupted() throws PhotoLoadException {
         if (Thread.currentThread().isInterrupted()) throw new PhotoLoadException("Photo search was cancelled.");
-    }
-
-    private static String encode(String value) throws IOException {
-        return URLEncoder.encode(value, "UTF-8");
-    }
-
-    private static final class ApiFailure extends IOException {
-        final boolean stopRetries;
-        ApiFailure(String message, boolean stopRetries) {
-            super(message);
-            this.stopRetries = stopRetries;
-        }
     }
 }

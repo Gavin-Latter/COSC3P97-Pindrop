@@ -1,9 +1,11 @@
 package com.pindrop;
 
+import com.pindrop.data.GameMode;
 import com.pindrop.data.GameSettings;
 import com.pindrop.data.GeoPoint;
 import com.pindrop.data.RoundResult;
 import com.pindrop.data.StreetPhoto;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -49,4 +51,14 @@ public final class GameState {
     }
 
     public int getRoundNumber() { return Math.min(results.size() + 1, settings.rounds); }
+
+    /*
+     * Centralizes the local-mode retry condition so MainActivity (permission check) and
+     * GameViewModel.retry() never duplicate the same mode/localCenter predicate.
+     *
+     * Connects to: MainActivity.onCreate() (onRetry callback) and GameViewModel.retry().
+     */
+    public boolean needsLocationForRetry() {
+        return settings.mode == GameMode.LOCAL && localCenter == null;
+    }
 }
