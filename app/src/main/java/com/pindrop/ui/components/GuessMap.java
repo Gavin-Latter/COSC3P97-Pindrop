@@ -1,5 +1,9 @@
 package com.pindrop.ui.components;
 
+import com.pindrop.data.GeoMath;
+import com.pindrop.data.GeoPoint;
+import com.pindrop.ui.Ui;
+
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Canvas;
@@ -11,14 +15,14 @@ import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.Gravity;
-import android.view.View;
+
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import com.pindrop.data.GeoPoint;
 import java.io.File;
 import java.util.Arrays;
+import java.util.Objects;
 import org.osmdroid.config.Configuration;
 import org.osmdroid.config.IConfigurationProvider;
 import org.osmdroid.events.MapEventsReceiver;
@@ -73,14 +77,15 @@ public final class GuessMap extends FrameLayout {
         map.getOverlays().add(new MapEventsOverlay(new MapEventsReceiver() {
             @Override public boolean singleTapConfirmedHelper(org.osmdroid.util.GeoPoint point) {
                 if (answer != null || point == null || released) return false;
-                choose(new GeoPoint(clamp(point.getLatitude(), -85, 85), normalizeLongitude(point.getLongitude())));
+                choose(new GeoPoint(GeoMath.clamp(point.getLatitude(), -85, 85),
+                        GeoMath.normalizeLongitude(point.getLongitude())));
                 return true;
             }
             @Override public boolean longPressHelper(org.osmdroid.util.GeoPoint point) { return false; }
         }));
         addView(map, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
-        guessMarker = marker("Your guess", ComponentStyle.MINT);
-        answerMarker = marker("Actual location", ComponentStyle.CORAL);
+        guessMarker = marker("Your guess", Ui.MINT);
+        answerMarker = marker("Actual location", Ui.CORAL);
         route = new Polyline(map);
         route.getOutlinePaint().setColor(0xFF39514A);
         route.getOutlinePaint().setStrokeWidth(dp(3));
@@ -89,21 +94,26 @@ public final class GuessMap extends FrameLayout {
 
         LinearLayout controls = new LinearLayout(context);
         controls.setOrientation(LinearLayout.VERTICAL);
-        Button zoomIn = ComponentStyle.button(context, "+", "Zoom map in");
+        Button zoomIn = Ui.compactButton(context, "+", "Zoom map in");
         zoomIn.setTextSize(24);
         zoomIn.setOnClickListener(v -> map.getController().zoomIn());
         controls.addView(zoomIn, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        Button zoomOut = ComponentStyle.button(context, "−", "Zoom map out");
+        Button zoomOut = Ui.compactButton(context, "−", "Zoom map out");
         zoomOut.setTextSize(24);
         zoomOut.setOnClickListener(v -> map.getController().zoomOut());
         LinearLayout.LayoutParams zoomParams = new LinearLayout.LayoutParams(dp(48), dp(48));
         zoomParams.topMargin = dp(5);
         controls.addView(zoomOut, zoomParams);
-        pinCenter = ComponentStyle.button(context, "Pin center", "Place your guess at the center of the map");
+        pinCenter = Ui.compactButton(context, "Pin center", "Place your guess at the center of the map");
+
+
         pinCenter.setOnClickListener(v -> {
-            if (answer == null) choose(new GeoPoint(clamp(map.getMapCenter().getLatitude(), -85, 85),
-                    normalizeLongitude(map.getMapCenter().getLongitude())));
+            if (answer == null) choose(new GeoPoint(
+                    GeoMath.clamp(map.getMapCenter().getLatitude(), -85, 85),
+                    GeoMath.normalizeLongitude(map.getMapCenter().getLongitude())));
         });
+
+
         LinearLayout.LayoutParams pinParams = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, dp(48));
         pinParams.topMargin = dp(7);
         controls.addView(pinCenter, pinParams);
@@ -114,15 +124,15 @@ public final class GuessMap extends FrameLayout {
         legend = new LinearLayout(context);
         legend.setOrientation(LinearLayout.HORIZONTAL);
         legend.setPadding(dp(10), dp(7), dp(10), dp(7));
-        legend.setBackground(ComponentStyle.background(context, 0xF7FFFFFF, 10));
-        addLegendItem("Your guess", ComponentStyle.MINT);
-        addLegendItem("Actual", ComponentStyle.CORAL);
+        legend.setBackground(Ui.background(context, 0xF7FFFFFF, 10));
+        addLegendItem("Your guess", Ui.MINT);
+        addLegendItem("Actual", Ui.CORAL);
         LayoutParams legendParams = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
         legendParams.setMargins(dp(10), dp(10), dp(10), 0);
         addView(legend, legendParams);
         legend.setVisibility(GONE);
 
-        TextView attribution = ComponentStyle.label(context, "© OpenStreetMap contributors", 10, ComponentStyle.NAVY);
+        TextView attribution = Ui.label(context, "© OpenStreetMap contributors", 10, Ui.DEEP);
         attribution.setPadding(dp(6), dp(4), dp(6), dp(4));
         attribution.setBackgroundColor(0xEEFFFFFF);
         attribution.setContentDescription("OpenStreetMap attribution. Opens the copyright page.");
@@ -136,15 +146,29 @@ public final class GuessMap extends FrameLayout {
     public void setOnGuessListener(OnGuessListener listener) { this.listener = listener; }
     public MapView getMapView() { return map; }
 
+    /*
+     * Uses Objects.equals() instead of a local same() helper so null-safe equality
+     * delegates directly to GeoPoint.equals(). Skips redundant overlay redraws when
+     * the timer refreshes state with the same guess.
+     *
+     * Connects to: GeoPoint.equals(), GuessMap.choose(), MainActivity.updatePlay(),
+     * and MainActivity.resultScreen().
+     */
     public void setGuess(GeoPoint point) {
-        if (same(guess, point)) return;
+        if (Objects.equals(guess, point)) return;
         guess = point;
         updateOverlays();
         if (answer != null) { fitPending = true; post(this::fitResults); }
     }
 
+    /*
+     * Uses Objects.equals() to delegate equality to GeoPoint.equals() while safely
+     * handling null (active gameplay) vs non-null (result screen).
+     *
+     * Connects to: GeoPoint.equals() and MainActivity.resultScreen().
+     */
     public void setAnswer(GeoPoint point) {
-        if (same(answer, point)) return;
+        if (Objects.equals(answer, point)) return;
         answer = point;
         pinCenter.setVisibility(point == null ? VISIBLE : GONE);
         legend.setVisibility(point == null ? GONE : VISIBLE);
@@ -161,19 +185,36 @@ public final class GuessMap extends FrameLayout {
         map.getController().setZoom(9.0);
     }
 
+    /*
+     * Uses GeoMath.normalizeLongitude() so wrapped world-map panning always saves a
+     * canonical [-180, 180] longitude into the instance-state Bundle.
+     *
+     * Connects to: GeoMath.normalizeLongitude(), GuessMap.restoreCameraState(),
+     * and MainActivity.onSaveInstanceState().
+     */
     public Bundle saveCameraState() {
         Bundle state = new Bundle();
         state.putDouble("lat", map.getMapCenter().getLatitude());
-        state.putDouble("lon", normalizeLongitude(map.getMapCenter().getLongitude()));
+        state.putDouble("lon", GeoMath.normalizeLongitude(map.getMapCenter().getLongitude()));
         state.putDouble("zoom", map.getZoomLevelDouble());
         return state;
     }
 
+    /*
+     * Uses GeoMath.clamp() and GeoMath.normalizeLongitude() to guard against
+     * out-of-bounds Web Mercator latitudes (±85°) or invalid zoom levels when
+     * restoring a saved camera Bundle.
+     *
+     * Connects to: GeoMath.clamp(), GeoMath.normalizeLongitude(),
+     * GuessMap.saveCameraState(), and MainActivity.playScreen().
+     */
     public void restoreCameraState(Bundle state) {
         if (state == null || released) return;
         cameraRestored = true;
-        map.getController().setCenter(new org.osmdroid.util.GeoPoint(clamp(state.getDouble("lat"), -85, 85), normalizeLongitude(state.getDouble("lon"))));
-        map.getController().setZoom(clamp(state.getDouble("zoom", 2.5), 2, 19));
+        map.getController().setCenter(new org.osmdroid.util.GeoPoint(
+                GeoMath.clamp(state.getDouble("lat"), -85, 85),
+                GeoMath.normalizeLongitude(state.getDouble("lon"))));
+        map.getController().setZoom(GeoMath.clamp(state.getDouble("zoom", 2.5), 2, 19));
     }
 
     public void onResume() { if (!released && !resumed) { resumed = true; map.onResume(); } }
@@ -203,6 +244,14 @@ public final class GuessMap extends FrameLayout {
         map.invalidate();
     }
 
+    /*
+     * Manually computes the midpoint and zoom when the guess and answer cross the
+     * ±180° antimeridian (where osmdroid's BoundingBox zooms out too far), using
+     * GeoMath.normalizeLongitude() and GeoMath.clamp() to keep the camera valid.
+     *
+     * Connects to: GeoMath.normalizeLongitude(), GeoMath.clamp(), GuessMap.setGuess(),
+     * GuessMap.setAnswer(), and GuessMap.onSizeChanged().
+     */
     private void fitResults() {
         if (!fitPending || answer == null || released || map.getWidth() <= 0 || map.getHeight() <= 0) return;
         fitPending = false;
@@ -215,9 +264,11 @@ public final class GuessMap extends FrameLayout {
         if (longitudeSpan > 180) {
             double a = guess.longitude < 0 ? guess.longitude + 360 : guess.longitude;
             double b = answer.longitude < 0 ? answer.longitude + 360 : answer.longitude;
-            map.getController().setCenter(new org.osmdroid.util.GeoPoint((guess.latitude + answer.latitude) / 2, normalizeLongitude((a + b) / 2)));
+            map.getController().setCenter(new org.osmdroid.util.GeoPoint(
+                    (guess.latitude + answer.latitude) / 2,
+                    GeoMath.normalizeLongitude((a + b) / 2)));
             double span = Math.max(0.02, Math.max(Math.abs(guess.latitude - answer.latitude), 360 - longitudeSpan));
-            map.getController().setZoom(clamp(Math.log(360 / span) / Math.log(2) - 0.8, 2, 14));
+            map.getController().setZoom(GeoMath.clamp(Math.log(360 / span) / Math.log(2) - 0.8, 2, 14));
         } else {
             map.zoomToBoundingBox(BoundingBox.fromGeoPoints(Arrays.asList(osm(guess), osm(answer))), false, dp(52), 14.0, null);
         }
@@ -233,7 +284,7 @@ public final class GuessMap extends FrameLayout {
     }
 
     private void addLegendItem(String text, int color) {
-        TextView label = ComponentStyle.label(getContext(), "● " + text, 11, ComponentStyle.NAVY);
+        TextView label = Ui.label(getContext(), "● " + text, 11, Ui.DEEP);
         android.text.SpannableString styled = new android.text.SpannableString("● " + text);
         styled.setSpan(new android.text.style.ForegroundColorSpan(color), 0, 1, 0);
         label.setText(styled);
@@ -242,35 +293,59 @@ public final class GuessMap extends FrameLayout {
         legend.addView(label);
     }
 
-    private int dp(float value) { return ComponentStyle.dp(getContext(), value); }
+    private int dp(float value) { return Ui.dp(getContext(), value); }
     private static org.osmdroid.util.GeoPoint osm(GeoPoint point) { return new org.osmdroid.util.GeoPoint(point.latitude, point.longitude); }
-    private static double normalizeLongitude(double longitude) { return ((longitude + 180) % 360 + 360) % 360 - 180; }
-    private static double clamp(double value, double min, double max) { return Math.max(min, Math.min(max, value)); }
-    private static boolean same(GeoPoint a, GeoPoint b) { return a == b || a != null && b != null && a.latitude == b.latitude && a.longitude == b.longitude; }
+
 
     private static final class PinDrawable extends Drawable {
         private final int color;
         private final int width;
         private final int height;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        PinDrawable(int color, float density) { this.color = color; width = Math.round(30 * density); height = Math.round(40 * density); }
-        @Override public int getIntrinsicWidth() { return width; }
-        @Override public int getIntrinsicHeight() { return height; }
-        @Override public void draw(Canvas canvas) {
-            int save = canvas.save();
-            canvas.translate(getBounds().left, getBounds().top);
-            canvas.scale(getBounds().width() / 30f, getBounds().height() / 40f);
-            Path path = new Path();
+        private final Path path = new Path();
+
+        /*
+         * Pre-builds the teardrop pin Path once in a 30x40 virtual coordinate space so
+         * draw() never allocates a new Path while the user pans or zooms the map.
+         *
+         * Connects to: GuessMap.marker() (guessMarker and answerMarker).
+         */
+        PinDrawable(int color, float density) {
+            this.color = color;
+            width = Math.round(30 * density);
+            height = Math.round(40 * density);
             path.moveTo(15, 39);
             path.cubicTo(12, 33, 1, 23, 1, 15);
             path.cubicTo(1, -3, 29, -3, 29, 15);
             path.cubicTo(29, 23, 18, 33, 15, 39);
             path.close();
-            paint.setStyle(Paint.Style.FILL); paint.setColor(color); canvas.drawPath(path, paint);
-            paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(1.8f); paint.setColor(ComponentStyle.NAVY); canvas.drawPath(path, paint);
-            paint.setStyle(Paint.Style.FILL); canvas.drawCircle(15, 14, 5, paint);
+        }
+
+        @Override public int getIntrinsicWidth() { return width; }
+        @Override public int getIntrinsicHeight() { return height; }
+
+        /*
+         * Scales the pre-built 30x40 pin path into the drawable bounds and strokes it with
+         * Ui.DEEP so both Mint and Coral pins stay legible over light map tiles.
+         *
+         * Connects to: Ui.DEEP and GuessMap.updateOverlays().
+         */
+        @Override public void draw(Canvas canvas) {
+            int save = canvas.save();
+            canvas.translate(getBounds().left, getBounds().top);
+            canvas.scale(getBounds().width() / 30f, getBounds().height() / 40f);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(color);
+            canvas.drawPath(path, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(1.8f);
+            paint.setColor(Ui.DEEP);
+            canvas.drawPath(path, paint);
+            paint.setStyle(Paint.Style.FILL);
+            canvas.drawCircle(15, 14, 5, paint);
             canvas.restoreToCount(save);
         }
+
         @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
         @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); }
         @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
