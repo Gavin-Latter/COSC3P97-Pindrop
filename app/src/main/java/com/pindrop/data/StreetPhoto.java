@@ -65,4 +65,15 @@ public final class StreetPhoto {
         this.computedRotation = computedRotation != null && computedRotation.length == 3
                 ? computedRotation.clone() : null;
     }
+
+    /*
+     * Returns a copy with an updated signed thumbnail URL while preserving coordinates,
+     * attribution, and rotation so expired Mapillary CDN links can be refreshed in place.
+     *
+     * Connects to: GameViewModel.refreshPhotoUrl() and StreetPhotoView.setPhoto().
+     */
+    public StreetPhoto withImageUrl(String nextImageUrl) {
+        return new StreetPhoto(id, location, nextImageUrl, creator, sourceUrl, title,
+                isPanorama, isPractice, licenseName, licenseUrl, attributionNote, computedRotation);
+    }
 }

@@ -4,9 +4,12 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.SharedPreferences;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+
 import com.pindrop.data.GameMode;
 import com.pindrop.data.GameSettings;
 import com.pindrop.platform.SettingsStore;
+import com.pindrop.platform.TokenStore;
+
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -42,17 +45,30 @@ public class SettingsStoreInstrumentedTest {
         assertFalse(settings.practice);
         assertEquals(12_345, restored.getBestScore());
     }
+    /*
+     * Uses TokenStore instead of SettingsStore after the Batch 2 split, verifying round-trip
+     * Keystore encryption, non-plaintext SharedPreferences storage, and clean token removal.
+     *
+     * Connects to: TokenStore.saveToken() and TokenStore.loadToken().
+     */
     @Test public void tokenSurvivesRecreationWithoutPlaintextStorage() {
         String fake = "MLY|instrumentation-test-client-token";
-        new SettingsStore(context).saveToken(fake);
-        assertEquals(fake, new SettingsStore(context).loadToken());
+        new TokenStore(context).saveToken(fake);
+        assertEquals(fake, new TokenStore(context).loadToken());
         for (Object value : preferences.getAll().values()) assertFalse(String.valueOf(value).contains(fake));
-        new SettingsStore(context).saveToken("");
-        assertEquals("", new SettingsStore(context).loadToken());
+        new TokenStore(context).saveToken("");
+        assertEquals("", new TokenStore(context).loadToken());
     }
+
+    /*
+     * Corrupts the stored ciphertext directly in SharedPreferences to verify TokenStore
+     * recovers safely to an empty string instead of throwing on app startup.
+     *
+     * Connects to: TokenStore.saveToken() and TokenStore.loadToken().
+     */
     @Test public void inaccessibleTokenReturnsToSetupInsteadOfCrashing() {
-        new SettingsStore(context).saveToken("fake-client-token");
+        new TokenStore(context).saveToken("fake-client-token");
         preferences.edit().putString("token_ciphertext", "broken-encrypted-data").commit();
-        assertEquals("", new SettingsStore(context).loadToken());
+        assertEquals("", new TokenStore(context).loadToken());
     }
 }

@@ -24,6 +24,8 @@ public final class StreetPhotoView extends FrameLayout {
     public interface Listener {
         void onReady(String photoId);
         void onError(String photoId, String message);
+
+        default void onExpired(String photoId) { }
     }
 
     private static final ExecutorService IMAGES = Executors.newFixedThreadPool(2);
@@ -47,6 +49,7 @@ public final class StreetPhotoView extends FrameLayout {
     private boolean resumed = true;
     private long generation;
     private int watchdogActiveMs;
+    private String lastExpiredUrl;
 
     private final Runnable watchdog = new Runnable() {
         @Override public void run() {
@@ -135,9 +138,17 @@ public final class StreetPhotoView extends FrameLayout {
     public void setListener(Listener listener) { this.listener = listener; }
 
     /** A timer refresh can call this safely; the same photo never restarts its loader or camera. */
+    /*
+     * Ignores redundant timer-tick calls for the same photo and URL, while still reloading
+     * when GameViewModel replaces an expired imageUrl for the same photo ID.
+     *
+     * Connects to: beginLoad(), Screens.Play, and GameViewModel.refreshPhotoUrl().
+     */
     public void setPhoto(StreetPhoto nextPhoto, boolean enablePanorama) {
         if (released || nextPhoto == null) return;
-        if (photo != null && photo.id.equals(nextPhoto.id) && panoramaEnabled == enablePanorama) return;
+        if (photo != null && photo.id.equals(nextPhoto.id)
+                && photo.imageUrl.equals(nextPhoto.imageUrl)
+                && panoramaEnabled == enablePanorama) return;
         photo = nextPhoto;
         panoramaEnabled = enablePanorama;
         flatFallback = false;
@@ -188,6 +199,19 @@ public final class StreetPhotoView extends FrameLayout {
             } catch (OutOfMemoryError ignored) {
                 main.post(() -> {
                     if (isCurrent(request)) showError("This photo couldn’t fit in memory. Close other apps and retry the photo.", false);
+                });
+
+            } catch (PhotoBitmapLoader.HttpStatusException http) {
+                if (!Thread.currentThread().isInterrupted()) main.post(() -> {
+                    if (!isCurrent(request)) return;
+                    boolean expired = (http.statusCode == 403 || http.statusCode == 410)
+                            && !photo.isPractice && listener != null && !url.equals(lastExpiredUrl);
+                    if (expired) {
+                        lastExpiredUrl = url;
+                        listener.onExpired(photo.id);
+                    } else {
+                        showError("The street photo couldn’t load. Check your connection and try again.", false);
+                    }
                 });
             } catch (Exception ignored) {
                 if (!Thread.currentThread().isInterrupted()) main.post(() -> {

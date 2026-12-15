@@ -20,7 +20,7 @@ import java.util.List;
 final class MapillaryClient {
     private static final int MAX_RESPONSE_CHARACTERS = 1_500_000;
     private static final String IMAGE_FIELDS =
-            "id,computed_geometry,geometry,thumb_2048_url,thumb_1024_url,creator,camera_type,computed_rotation";
+            "id,computed_geometry,geometry,thumb_2048_url,thumb_1024_url,creator,camera_type,is_pano,computed_rotation";
 
     /*
      * Executes a single bounded bbox query against Mapillary's Graph API with redirects
@@ -47,7 +47,9 @@ final class MapillaryClient {
             int status = connection.getResponseCode();
             InputStream stream = status >= 200 && status <= 299
                     ? connection.getInputStream() : connection.getErrorStream();
-            String body = readBody(stream, connection, deadline);
+
+            String body = readBody(stream, deadline);
+
             JSONObject json = null;
             try { json = new JSONObject(body); } catch (JSONException ignored) { }
             JSONObject error = json == null ? null : json.optJSONObject("error");
@@ -87,20 +89,21 @@ final class MapillaryClient {
     }
 
     /*
-     * Reads UTF-8 response chunks while enforcing both the global search deadline and a
-     * 1.5M-character cap so a stalled or oversized response cannot OOM or hang a worker.
+     * Reads UTF-8 response chunks while enforcing both the global search deadline (via
+     * timeoutMillis() between chunks instead of a no-op setReadTimeout() on an already-open
+     * socket) and a 1.5M-character cap so a stalled or oversized response cannot OOM or hang.
      *
-     * Connects to: query(), PhotoRepository.checkInterrupted(), and timeoutMillis().
+     * Connects to: query(), refreshImageUrl(), PhotoRepository.checkInterrupted(), and
+     * timeoutMillis().
      */
-    private static String readBody(InputStream stream, HttpURLConnection connection, long deadline)
-            throws IOException {
+    private static String readBody(InputStream stream, long deadline) throws IOException {
         if (stream == null) return "";
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
             StringBuilder content = new StringBuilder();
             char[] chunk = new char[4096];
             while (content.length() <= MAX_RESPONSE_CHARACTERS) {
                 PhotoRepository.checkInterrupted();
-                connection.setReadTimeout(timeoutMillis(deadline, 10_000));
+                timeoutMillis(deadline, 10_000);
                 int count = reader.read(chunk);
                 if (count < 0) break;
                 content.append(chunk, 0, count);
@@ -133,6 +136,54 @@ final class MapillaryClient {
         ApiFailure(String message, boolean stopRetries) {
             super(message);
             this.stopRetries = stopRetries;
+        }
+    }
+
+    /*
+     * Fetches a fresh signed thumb_2048_url / thumb_1024_url for an already-selected numeric
+     * Mapillary image ID when the original CDN URL expires after backgrounding. Keeps
+     * redirects disabled so the OAuth header is never forwarded off graph.mapillary.com.
+     *
+     * Connects to: PhotoRepository.refreshImageUrl(), PhotoRepository.checkInterrupted(),
+     * MapillaryPhotoParser.imageUrl(), readBody(), and timeoutMillis().
+     */
+    String refreshImageUrl(String token, String imageId, long deadline) throws IOException {
+        if (imageId == null || !imageId.matches("[0-9]+")) {
+            throw new IOException("Invalid image ID");
+        }
+        String query = "fields=" + encode("thumb_2048_url,thumb_1024_url");
+        HttpURLConnection connection = (HttpURLConnection) new URL(
+                "https://graph.mapillary.com/" + imageId + "?" + query).openConnection();
+        connection.setConnectTimeout(timeoutMillis(deadline, 8_000));
+        connection.setReadTimeout(timeoutMillis(deadline, 10_000));
+        connection.setInstanceFollowRedirects(false);
+        connection.setRequestProperty("Authorization", "OAuth " + token);
+        connection.setRequestProperty("Accept", "application/json");
+        connection.setRequestProperty("User-Agent", "Pindrop/1.0 Android geography game");
+        try {
+            PhotoRepository.checkInterrupted();
+            int status = connection.getResponseCode();
+            InputStream stream = status >= 200 && status <= 299
+                    ? connection.getInputStream() : connection.getErrorStream();
+            String body = readBody(stream, deadline);
+            JSONObject json = null;
+            try { json = new JSONObject(body); } catch (JSONException ignored) { }
+            JSONObject error = json == null ? null : json.optJSONObject("error");
+            int errorCode = error == null ? -1 : error.optInt("code", -1);
+            if (status < 200 || status > 299 || (json != null && json.has("error"))) {
+                if (status == 401 || status == 403 || errorCode == 102 || errorCode == 190) {
+                    throw new ApiFailure("Mapillary rejected the token. Check the client access token in Settings.", true);
+                }
+                if (status == 429 || errorCode == 4 || errorCode == 17 || errorCode == 32 || errorCode == 613) {
+                    throw new ApiFailure("Mapillary's request limit was reached. Wait a little before retrying.", true);
+                }
+                throw new ApiFailure("Could not refresh the expired street photo link. Check your connection and retry.", false);
+            }
+            String refreshed = json == null ? null : MapillaryPhotoParser.imageUrl(json);
+            if (refreshed == null) throw new IOException("Missing refreshed photo URL");
+            return refreshed;
+        } finally {
+            connection.disconnect();
         }
     }
 }
