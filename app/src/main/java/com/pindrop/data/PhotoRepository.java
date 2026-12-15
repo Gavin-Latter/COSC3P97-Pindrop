@@ -72,6 +72,11 @@ public final class PhotoRepository {
         if (cleanToken.indexOf('\r') >= 0 || cleanToken.indexOf('\n') >= 0) {
             throw new PhotoLoadException("The Mapillary token contains a line break. Paste the client access token again in Settings.");
         }
+
+        if (!isValidToken(cleanToken)) {
+            throw new PhotoLoadException("The Mapillary token contains invalid characters or spaces. Paste the client access token again in Settings.");
+        }
+
         if (settings.mode == GameMode.LOCAL && localCenter == null) {
             throw new PhotoLoadException("Local mode needs your location. Allow location access and try again.");
         }
@@ -132,6 +137,34 @@ public final class PhotoRepository {
     }
 
     /*
+     * Refreshes an expired Mapillary CDN thumbnail URL for a single image ID under a 15-second
+     * budget, reusing isValidToken() and player-safe exception mapping so transport details
+     * never leak to the UI.
+     *
+     * Connects to: isValidToken(), MapillaryClient.refreshImageUrl(), checkInterrupted(), and
+     * GameViewModel.refreshPhotoUrl().
+     */
+    public String refreshImageUrl(String token, String imageId) throws PhotoLoadException {
+        checkInterrupted();
+        String cleanToken = token == null ? "" : token.trim();
+        if (!isValidToken(cleanToken)) {
+            throw new PhotoLoadException("Add a valid Mapillary client access token in Settings.");
+        }
+        try {
+            return client.refreshImageUrl(cleanToken, imageId, System.nanoTime() + 15_000_000_000L);
+        } catch (PhotoLoadException cancelled) {
+            throw cancelled;
+        } catch (MapillaryClient.ApiFailure failure) {
+            throw new PhotoLoadException(failure.getMessage());
+        } catch (SocketTimeoutException timeout) {
+            throw new PhotoLoadException("Mapillary took too long to refresh the photo link. Check your connection and retry.");
+        } catch (IOException failure) {
+            throw new PhotoLoadException("Could not reach Mapillary to refresh the photo. Check your connection and retry.");
+        }
+    }
+
+
+    /*
      * Uses sqrt(random) radius weighting in LOCAL mode so sampled points are uniformly
      * distributed by area across the 47 km disk rather than clustering at the center.
      *
@@ -154,6 +187,23 @@ public final class PhotoRepository {
             }
         }
         return centers;
+    }
+
+    /*
+     * Validates that a trimmed token is non-empty, within the 4096-character limit, and
+     * composed solely of visible ASCII (0x21–0x7E) using a simple char loop instead of regex
+     * so malformed tokens fail fast before HttpURLConnection.setRequestProperty() can throw
+     * an IllegalArgumentException and trigger 12 wasted region retries.
+     *
+     * Connects to: PhotoRepository.nextPhoto() and TokenStore.saveToken().
+     */
+    public static boolean isValidToken(String token) {
+        if (token == null || token.isEmpty() || token.length() > 4096) return false;
+        for (int i = 0; i < token.length(); i++) {
+            char c = token.charAt(i);
+            if (c < 0x21 || c > 0x7E) return false;
+        }
+        return true;
     }
 
     /*

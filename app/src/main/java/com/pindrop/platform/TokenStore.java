@@ -1,5 +1,7 @@
 package com.pindrop.platform;
 
+import com.pindrop.data.PhotoRepository;
+
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.security.keystore.KeyGenParameterSpec;
@@ -51,10 +53,11 @@ public final class TokenStore {
 
     /*
      * Encrypts non-empty tokens with a fresh randomized IV (or removes stored keys when
-     * cleared) and wraps provider exceptions in a generic message so raw crypto errors can
-     * never leak credentials into logs or the UI.
+     * cleared), rejects oversized or non-ASCII/whitespace tokens up front via
+     * PhotoRepository.isValidToken(), and wraps provider exceptions in a generic message so
+     * raw crypto errors can never leak credentials into logs or the UI.
      *
-     * Connects to: secretKey() and GameViewModel.saveSettings().
+     * Connects to: secretKey(), PhotoRepository.isValidToken(), and GameViewModel.saveSettings().
      */
     public void saveToken(String token) {
         String trimmed = token == null ? "" : token.trim();
@@ -64,6 +67,9 @@ public final class TokenStore {
         }
         if (trimmed.length() > 4096) {
             throw new IllegalArgumentException("The client token is too long. Paste only the Mapillary client access token.");
+        }
+        if (!PhotoRepository.isValidToken(trimmed)) {
+            throw new IllegalArgumentException("The client token contains invalid characters or spaces. Paste only the Mapillary client access token.");
         }
         try {
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);

@@ -2,13 +2,10 @@ package com.pindrop;
 
 import android.Manifest;
 import android.app.AlertDialog;
-import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
-import android.net.Uri;
 import android.os.Bundle;
 import android.widget.FrameLayout;
-import android.widget.Toast;
 
 import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
@@ -96,6 +93,7 @@ public final class MainActivity extends ComponentActivity {
             }
             @Override public void onOpenUrl(String url) { Ui.openUrl(MainActivity.this, url); }
             @Override public String currentToken() { return model.token(); }
+            @Override public void onPhotoExpired(String photoId) { model.refreshPhotoUrl(photoId); }
         });
 
         screens.restoreInstanceState(saved);
@@ -153,14 +151,6 @@ public final class MainActivity extends ComponentActivity {
         } else {
             screens.resetSettingsDraft();
             model.home();
-        }
-    }
-
-    private void openUrl(String url) {
-        try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-        } catch (RuntimeException error) {
-            Toast.makeText(this, "No browser is available to open this link.", Toast.LENGTH_SHORT).show();
         }
     }
 
